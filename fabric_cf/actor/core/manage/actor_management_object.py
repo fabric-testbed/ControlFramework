@@ -472,6 +472,7 @@ class ActorManagementObject(ManagementObject, ABCActorManagementObject):
                     res_list = self.db.get_reservations_by_rids(rid=rid_list)
                 else:
                     res_list = self.db.get_reservations(slice_id=slice_id, rid=rid, email=email,
+                                                        oidc_sub=oidc_claim_sub,
                                                         states=states, rsv_type=rsv_type, site=site,
                                                         graph_node_id=node_id, host=host, ip_subnet=ip_subnet,
                                                         start=start, end=end)
