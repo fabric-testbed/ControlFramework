@@ -25,6 +25,7 @@
 # Author: Komal Thareja (kthare10@renci.org)
 from __future__ import annotations
 
+import copy
 import json
 import random
 import threading
@@ -940,20 +941,25 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                                                         excludes=[str(reservation.get_reservation_id())],
                                                         include_ns=True, include_node=False)
 
-                delegation_id, sliver = inv.allocate(rid=reservation.get_reservation_id(),
-                                                     requested_sliver=sliver,
-                                                     graph_id=self.combined_broker_model_graph_id,
-                                                     graph_node=graph_node,
-                                                     existing_reservations=existing_reservations,
-                                                     existing_components=existing_components,
-                                                     operation=operation,
-                                                     blocked_vlans=blocked_vlans,
-                                                     ns_components_lookup=ns_components_lookup,
-                                                     start=term.get_start_time(),
-                                                     end=term.get_end_time())
+                # Allocate against a copy. The inventory annotates the sliver as it goes, component by
+                # component, and a candidate which fails part way would leave its node maps behind
+                # for the next candidate to mistake for its own.
+                delegation_id, allocated = inv.allocate(rid=reservation.get_reservation_id(),
+                                                        requested_sliver=copy.deepcopy(sliver),
+                                                        graph_id=self.combined_broker_model_graph_id,
+                                                        graph_node=graph_node,
+                                                        existing_reservations=existing_reservations,
+                                                        existing_components=existing_components,
+                                                        operation=operation,
+                                                        blocked_vlans=blocked_vlans,
+                                                        ns_components_lookup=ns_components_lookup,
+                                                        start=term.get_start_time(),
+                                                        end=term.get_end_time())
 
-                if delegation_id is not None and sliver is not None:
+                if delegation_id is not None and allocated is not None:
+                    sliver = allocated
                     break
+                delegation_id = None
             except BrokerException as e:
                 if e.error_code == ExceptionErrorCode.INSUFFICIENT_RESOURCES:
                     self.logger.error(f"Exception occurred: {e}")
