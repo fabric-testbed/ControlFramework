@@ -439,9 +439,30 @@ class ActorDatabase(ABCDatabase):
             self.logger.debug("No associated Unit associated with the reservation")
         self.db.remove_reservation(rsv_resid=str(rid))
 
-    def _load_reservation_from_pickled_object(self, pickled_res: bytes, slc_id: int) -> ABCReservationMixin or None:
+    # POA states which are still in progress and are loaded with their reservation
+    IN_PROGRESS_POA_STATES = [PoaStates.Nascent.value, PoaStates.Performing.value,
+                              PoaStates.AwaitingCompletion.value, PoaStates.SentToAuthority.value]
+
+    @staticmethod
+    def _holds_poas(reservation: ABCReservationMixin) -> bool:
+        """
+        Only client and authority reservations carry their POAs
+        """
+        from fabric_cf.actor.core.kernel.reservation_client import ReservationClient
+        from fabric_cf.actor.core.kernel.authority_reservation import AuthorityReservation
+        return isinstance(reservation, (ReservationClient, AuthorityReservation))
+
+    def _load_reservation_from_pickled_object(self, pickled_res: bytes,
+                                              pickled_slice: bytes = None) -> ABCReservationMixin or None:
+        """
+        Rebuild a reservation, without its POAs.
+        @param pickled_res pickled reservation
+        @param pickled_slice pickled slice of the reservation; None if the slice was not found
+        @return reservation; None if it could not be rebuilt
+        """
         try:
-            slice_obj = self.get_slice_by_id(slc_id=slc_id)
+            # Every reservation gets its own slice object, as when each was read with a query of its own
+            slice_obj = restricted_loads(pickled_slice) if pickled_slice is not None else None
             result = restricted_loads(pickled_res)
             result.restore(actor=self.actor, slice_obj=slice_obj)
 
@@ -459,34 +480,70 @@ class ActorDatabase(ABCDatabase):
                             if parent is not None and len(parent) > 0:
                                 p.set_reservation(reservation=parent[0])
 
-            # Load in progress POAs
-            poa_list = self.get_poas(sliver_id=result.get_reservation_id(), include_res_info=False,
-                                     states=[PoaStates.Nascent.value, PoaStates.Performing.value,
-                                             PoaStates.AwaitingCompletion.value, PoaStates.SentToAuthority.value])
-
-            from fabric_cf.actor.core.kernel.reservation_client import ReservationClient
-            from fabric_cf.actor.core.kernel.authority_reservation import AuthorityReservation
-            if isinstance(result, ReservationClient) or isinstance(result, AuthorityReservation):
-                for poa in poa_list:
-                    poa.restore(actor=self.actor, reservation=result)
-                    result.poas[poa.get_poa_id()] = poa
-
             return result
         except Exception as e:
             self.logger.error(e)
             self.logger.error(traceback.format_exc())
         return None
 
+    def _load_in_progress_poas(self, *, reservations: List[ABCReservationMixin]):
+        """
+        Attach the POAs in progress to the reservations which carry them, with one query for all
+        of them instead of one per reservation.
+        @param reservations reservations just rebuilt; entries may be None
+        """
+        holders = {str(r.get_reservation_id()): r for r in reservations if r is not None and self._holds_poas(r)}
+        if not holders:
+            return
+        try:
+            poa_dict_list = self.db.get_poas_by_sliver_ids(sliver_ids=list(holders.keys()),
+                                                           states=self.IN_PROGRESS_POA_STATES)
+        except Exception as e:
+            self.logger.error(e)
+            self.logger.error(traceback.format_exc())
+            return
+
+        for poa_dict in poa_dict_list:
+            # One POA which cannot be rebuilt must not cost the other reservations theirs
+            try:
+                poa = restricted_loads(poa_dict.get(Constants.PROPERTY_PICKLE_PROPERTIES))
+                reservation = holders.get(str(poa.get_sliver_id()))
+                if reservation is None:
+                    continue
+                poa.restore(actor=self.actor, reservation=reservation)
+                reservation.poas[poa.get_poa_id()] = poa
+            except Exception as e:
+                self.logger.error(f"Failed to load POA for sliver {poa_dict.get('sliver_id')}: {e}")
+                self.logger.error(traceback.format_exc())
+
     def _load_reservations_from_db(self, *, res_dict_list: List[dict]) -> List[ABCReservationMixin]:
+        """
+        Rebuild reservations from their database rows. The slices and the POAs of all of them are
+        read with one query each, not one per reservation.
+        @param res_dict_list reservation rows
+        @return reservations, in the order of the rows; None for one which could not be rebuilt
+        """
         result = []
         if res_dict_list is None:
             return result
 
+        pickled_slices = {}
+        try:
+            pickled_slices = self.db.get_slice_properties_by_ids(
+                slc_ids=[r.get(Constants.RSV_SLC_ID) for r in res_dict_list])
+        except Exception as e:
+            # Rebuilt without their slices, as when the slice of a reservation could not be read
+            self.logger.error(e)
+            self.logger.error(traceback.format_exc())
+
         for r in res_dict_list:
             pickled_res = r.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-            slc_id = r.get(Constants.RSV_SLC_ID)
-            res_obj = self._load_reservation_from_pickled_object(pickled_res=pickled_res, slc_id=slc_id)
+            pickled_slice = pickled_slices.get(r.get(Constants.RSV_SLC_ID))
+            res_obj = self._load_reservation_from_pickled_object(pickled_res=pickled_res,
+                                                                 pickled_slice=pickled_slice)
             result.append(res_obj)
+
+        self._load_in_progress_poas(reservations=result)
         return result
 
     def get_client_reservations(self, *, slice_id: ID = None) -> List[ABCReservationMixin]:
