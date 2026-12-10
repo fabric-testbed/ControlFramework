@@ -456,6 +456,8 @@ class OrchestratorHandler:
         new_slice_object = None
         asm_graph = None
         topology = None
+        # Set once the slice is handed to the thread which demands its reservations
+        queued = False
         try:
             from fabric_cf.actor.security.access_checker import AccessChecker
             fabric_token = AccessChecker.validate_and_decode_token(token=token)
@@ -557,6 +559,7 @@ class OrchestratorHandler:
                 # of create slice API
                 new_slice_object.update_topology(topology=topology)
                 self.controller_state.get_advance_scheduling_thread().queue_slice(controller_slice=new_slice_object)
+                queued = True
             else:
                 # Enqueue the slice on the demand thread
                 # Demand thread is responsible for demanding the reservations
@@ -567,15 +570,26 @@ class OrchestratorHandler:
                 new_slice_object.update_topology(topology=topology)
                 self.logger.info(f"OC wrapper: TIME= {time.time() - create_ts:.0f}")
                 self.controller_state.get_defer_thread().queue_slice(controller_slice=new_slice_object)
+                queued = True
                 self.logger.info(f"QU queue: TIME= {time.time() - create_ts:.0f}")
 
-            EventLoggerSingleton.get().log_slice_event(slice_object=slice_obj, action=ActionId.create,
-                                                       topology=topology)
+            # The slice is on its way; a failure to record it must not fail the request
+            try:
+                EventLoggerSingleton.get().log_slice_event(slice_object=slice_obj, action=ActionId.create,
+                                                           topology=topology)
+                controller.increment_metrics(project_id=project, oidc_sub=fabric_token.uuid)
+            except Exception as e:
+                self.logger.error(f"Slice {slice_id} created; failed to log the event or update metrics: {e}")
+                self.logger.error(traceback.format_exc())
 
-            controller.increment_metrics(project_id=project, oidc_sub=fabric_token.uuid)
             return ResponseBuilder.get_reservation_summary(res_list=computed_reservations)
         except Exception as e:
-            if slice_id is not None and controller is not None and asm_graph is not None:
+            if queued:
+                # The queued slice is being picked up by another thread, which waits for the lock
+                # released below and then demands the reservations. Removing the slice and its
+                # graph here would leave those reservations pointing at a slice that is gone.
+                self.logger.error(f"Slice {slice_id} is queued and left in place; failed after queueing: {e}")
+            elif slice_id is not None and controller is not None and asm_graph is not None:
                 FimHelper.delete_graph(graph_id=asm_graph.graph_id)
                 controller.remove_slice(slice_id=slice_id)
             self.logger.error(traceback.format_exc())
