@@ -521,29 +521,22 @@ class Globals:
 
     def timer_loop(self):
         """
-        Timer thread run function
+        Timer thread run function. Runs the timers that are due, then sleeps until the next one
+        is due. Scheduling a timer and stopping the actor both wake it through timer_condition.
         """
-        self.log.debug(f"Timer thread started")
-        while True:
-            with self.timer_condition:
-                while self.timer_scheduler.empty() and self.started:
-                    try:
-                        #self.log.debug("Waiting for condition")
-                        self.timer_condition.wait()
-                    except InterruptedError as e:
-                        self.log.error(traceback.format_exc())
-                        self.log.error(f" Timer thread interrupted. Exiting {e}")
-                        return
-
-                    if not self.started:
-                        self.log.info(f"Timer thread exiting")
-                        return
-
-                    self.timer_condition.notify_all()
-
-                if not self.timer_scheduler.empty():
-                    #self.log.debug(f"Executing Scheduled items")
-                    self.timer_scheduler.run(blocking=False)
+        self.log.debug("Timer thread started")
+        with self.timer_condition:
+            while self.started:
+                try:
+                    # Returns the time until the next timer is due, None when there is none.
+                    delay = self.timer_scheduler.run(blocking=False)
+                except Exception as e:
+                    # The timer that failed has been removed from the scheduler; keep serving the rest.
+                    self.log.error(f"Timer failed: {e}")
+                    self.log.error(traceback.format_exc())
+                    continue
+                self.timer_condition.wait(timeout=delay)
+        self.log.info("Timer thread exiting")
 
 
 class GlobalsSingleton:
