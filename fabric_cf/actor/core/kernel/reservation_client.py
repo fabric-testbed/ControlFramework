@@ -48,6 +48,7 @@ from fabric_cf.actor.core.kernel.poa import Poa
 from fabric_cf.actor.core.util.rpc_exception import RPCError
 from fabric_cf.actor.core.apis.abc_reservation_mixin import ABCReservationMixin, ReservationCategory
 from fabric_cf.actor.core.kernel.predecessor_state import PredecessorState
+from fabric_cf.actor.core.time.actor_clock import ActorClock
 from fabric_cf.actor.core.kernel.rpc_manager_singleton import RPCManagerSingleton
 from fabric_cf.actor.core.kernel.reservation import Reservation
 from fabric_cf.actor.core.kernel.reservation_states import ReservationPendingStates, ReservationStates, JoinState
@@ -597,8 +598,31 @@ class ReservationClient(Reservation, ABCControllerReservation):
                 approved = False
                 break
 
-            if self.get_approved_term().ends_after(date=pred_reservation_term.get_end_time()):
-                rollback = True
+            # Compare at millisecond precision: terms exchanged with the broker and AM are carried in
+            # milliseconds, while a renew from the REST API computes the new end with microseconds; a
+            # predecessor extended to the same end would otherwise never cover this reservation
+            approved_end_ms = ActorClock.to_milliseconds(when=self.get_approved_term().get_end_time())
+            pred_end_ms = ActorClock.to_milliseconds(when=pred_reservation_term.get_end_time())
+            if approved_end_ms > pred_end_ms:
+                # Predecessor does not (yet) cover the extension; reservations in a slice are extended in
+                # arbitrary order so the predecessor may not have been asked to extend yet.
+                # Roll back only once its extend attempt concluded after this reservation blocked on it,
+                # or if it never attempted one within the timeout
+                if self.joinstate != JoinState.BlockedExtendTicket:
+                    approved = False
+                    break
+
+                from fabric_cf.actor.core.container.globals import GlobalsSingleton
+                pred_transition_time = pred_reservation.last_transition_time \
+                    if isinstance(pred_reservation, Reservation) else None
+                if (pred_transition_time is not None and self.last_transition_time is not None and
+                    pred_transition_time > self.last_transition_time) or \
+                        self.exceeds_timeout(timeout=GlobalsSingleton.get().RPC_TIMEOUT):
+                    self.error_message = f"redeem predecessor reservation# {pred_reservation.get_reservation_id()} " \
+                                         f"could not be extended"
+                    rollback = True
+                else:
+                    approved = False
                 break
 
         return approved, rollback, failed_preds
@@ -650,6 +674,8 @@ class ReservationClient(Reservation, ABCControllerReservation):
             resource_type_str = str(self.get_type())
             if resource_type_str in Constants.SUPPORTED_SERVICES_STR:
                 ret_val, rollback, _ = self.approve_extend_ticket()
+                # Never issue the extend when the predecessors do not cover the extension
+                ret_val = ret_val and not rollback
             else:
                 ret_val = True
 
@@ -1052,7 +1078,8 @@ class ReservationClient(Reservation, ABCControllerReservation):
         elif self.joinstate == JoinState.BlockedExtendTicket:
             # this is existing reservation, and the extend ticket is
             # blocked for a predecessor: see if we can get it going now.
-            assert self.state == ReservationStates.Active
+            # extend_ticket permits Active and Ticketed (controller) reservations to block on predecessors
+            assert self.state in [ReservationStates.Active, ReservationStates.Ticketed]
             rollback = False
             failed_preds = []
 
@@ -1251,6 +1278,42 @@ class ReservationClient(Reservation, ABCControllerReservation):
                     update_data.failed = True
                     update_data.message = "Redeem/Ticket timeout"
                     self.mark_close_by_ticket_review(update_data=update_data)
+
+            # Handle pending response for an ExtendTicket from Broker or
+            # ExtendLease/ModifyLease from AM
+            # This happens usually in case of Kafka Message Timeout
+            # To avoid the slice from being stuck in Configuring/Modifying state
+            # Do not close the reservation - unlike Redeem/Ticket it holds resources
+            # on the user's behalf and the existing lease is valid until the original
+            # end time; instead revert the pending state and record an error so the
+            # slice can transition to StableError/ModifyError and the operation
+            # can be retried
+            # Timeout is configurable
+            if self.pending_state in [ReservationPendingStates.ExtendingTicket,
+                                      ReservationPendingStates.ExtendingLease,
+                                      ReservationPendingStates.ModifyingLease]:
+                from fabric_cf.actor.core.container.globals import GlobalsSingleton
+                if self.exceeds_timeout(timeout=GlobalsSingleton.get().RPC_TIMEOUT):
+                    if self.pending_state == ReservationPendingStates.ExtendingTicket:
+                        operation = "Extend Ticket"
+                        remote_name = self.broker.get_name() if self.broker is not None else None
+                    elif self.pending_state == ReservationPendingStates.ExtendingLease:
+                        operation = "Extend Lease"
+                        remote_name = self.authority.get_name() if self.authority is not None else None
+                    else:
+                        operation = "Modify Lease"
+                        remote_name = self.authority.get_name() if self.authority is not None else None
+
+                    self.error_message = f"{operation} timeout! No response received in " \
+                                         f"{GlobalsSingleton.get().RPC_TIMEOUT} seconds from {remote_name}!"
+                    self.logger.info(f"Res# {self.get_reservation_id()} {self.error_message}")
+
+                    # An un-redeemed extended ticket cannot be kept - ActiveTicketed
+                    # blocks the slice from reaching a stable state; fall back to Active
+                    prev_state = ReservationStates.Active if self.state == ReservationStates.ActiveTicketed \
+                        else self.state
+                    self.transition(prefix=f"{operation} timeout", state=prev_state,
+                                    pending=ReservationPendingStates.None_)
 
         if self.leased_resources is None:
             return
