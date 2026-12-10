@@ -1493,7 +1493,7 @@ class ReservationClient(Reservation, ABCControllerReservation):
         self.sequence_ticket_in = sequence
 
     def set_ticket_sequence_out(self, *, sequence: int):
-        self.sequence_lease_out = sequence
+        self.sequence_ticket_out = sequence
 
     def ticket_update_satisfies(self, *, incoming: ABCReservationMixin, update_data: UpdateData):
         """
@@ -1748,6 +1748,20 @@ class ReservationClient(Reservation, ABCControllerReservation):
                                                      self.get_lease_sequence_out(), self.get_lease_sequence_in())
         return result
 
+    def __reuse_ticket_sequence(self, *, blocked: JoinState):
+        """
+        Before recovery issues a ticket/extend ticket request again, step the outgoing ticket
+        sequence back so that the request goes out under the number it had. A broker that
+        already served it then sees a duplicate and resends its answer.
+
+        A request that was still blocked on its predecessors was never sent and never took a
+        number. Stepping back for it would reuse the number of the previous request, which the
+        broker would answer as a duplicate without serving the new one.
+        @param blocked join state in which the request was waiting and had not been sent
+        """
+        if self.joinstate != blocked:
+            self.set_ticket_sequence_out(sequence=self.get_ticket_sequence_out() - 1)
+
     def recover_nascent(self):
         """
         Recover the reservation post stateful restart in nascent state
@@ -1760,7 +1774,7 @@ class ReservationClient(Reservation, ABCControllerReservation):
         elif self.pending_state == ReservationPendingStates.Ticketing:
             self.set_pending_recover(pending_recover=True)
             self.transition(prefix=Constants.RECOVERY, state=self.state, pending=ReservationPendingStates.None_)
-            self.set_ticket_sequence_out(sequence=self.get_ticket_sequence_out() - 1)
+            self.__reuse_ticket_sequence(blocked=JoinState.BlockedTicket)
             self.actor.ticket(reservation=self)
             self.logger.debug(Constants.ISSUE_OPERATION.format("ticket", self.get_reservation_id(), self.print_state()))
 
@@ -1783,7 +1797,7 @@ class ReservationClient(Reservation, ABCControllerReservation):
         elif self.pending_state == ReservationPendingStates.ExtendingTicket:
             self.set_pending_recover(pending_recover=True)
             self.transition(prefix=Constants.RECOVERY, state=self.state, pending=ReservationPendingStates.None_)
-            self.set_ticket_sequence_out(sequence=self.get_ticket_sequence_in() - 1)
+            self.__reuse_ticket_sequence(blocked=JoinState.BlockedExtendTicket)
             self.actor.extend_ticket(reservation=self)
             self.logger.debug(Constants.ISSUE_OPERATION.format(Constants.EXTEND_TICKET,
                                                                self.get_reservation_id(), self.print_state()))
@@ -1854,7 +1868,7 @@ class ReservationClient(Reservation, ABCControllerReservation):
 
         self.set_pending_recover(pending_recover=True)
         self.transition(prefix=Constants.RECOVERY, state=self.state, pending=ReservationPendingStates.None_)
-        self.set_ticket_sequence_out(sequence=self.get_ticket_sequence_out() - 1)
+        self.__reuse_ticket_sequence(blocked=JoinState.BlockedExtendTicket)
         self.actor.extend_ticket(reservation=self)
         self.logger.debug(Constants.ISSUE_OPERATION.format(Constants.EXTEND_TICKET, self.get_reservation_id(),
                                                            self.print_state()))
