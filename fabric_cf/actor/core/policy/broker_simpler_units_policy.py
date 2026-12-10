@@ -545,9 +545,12 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         self.logger.debug(f"allocating resources for cycle {start_cycle}")
 
-        self.allocate_extending_reservation_set(requests=requests)
-        self.allocate_queue(start_cycle=start_cycle)
-        self.allocate_ticketing(requests=requests)
+        # One map for the whole cycle. What a phase allocates is not in the database yet, so the
+        # next phase can only take it into account through this map.
+        node_id_to_reservations = {}
+        self.allocate_extending_reservation_set(requests=requests, node_id_to_reservations=node_id_to_reservations)
+        self.allocate_queue(start_cycle=start_cycle, node_id_to_reservations=node_id_to_reservations)
+        self.allocate_ticketing(requests=requests, node_id_to_reservations=node_id_to_reservations)
 
     def get_default_resource_type(self) -> ResourceType:
         """
@@ -566,7 +569,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         return result
 
-    def allocate_extending_reservation_set(self, *, requests: ReservationSet):
+    def allocate_extending_reservation_set(self, *, requests: ReservationSet,
+                                           node_id_to_reservations: dict = None):
         """
         Handle allocation for reservations in 'extending' mode.
 
@@ -575,12 +579,15 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         :param requests: Set of reservations to process for extension
         :type requests: ReservationSet
+        :param node_id_to_reservations: Reservations allocated per node so far in this cycle; a new map if None
+        :type node_id_to_reservations: dict
         """
         if requests is not None:
             # Holds the Node Id to List of Reservation Ids allocated
             # This is used to check on the reservations allocated during this cycle to compute available resources
             # as the reservations are not updated in the database yet
-            node_id_to_reservations = {}
+            if node_id_to_reservations is None:
+                node_id_to_reservations = {}
             for reservation in requests.values():
                 if reservation.is_extending_ticket() and not reservation.is_closed():
                     start = reservation.get_requested_term().get_new_start_time()
@@ -597,7 +604,7 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                     else:
                         reservation.fail(message=Constants.NO_POOL)
 
-    def allocate_ticketing(self, *, requests: ReservationSet):
+    def allocate_ticketing(self, *, requests: ReservationSet, node_id_to_reservations: dict = None):
         """
         Handle allocation for new ticketing reservations in the given request set.
 
@@ -606,12 +613,15 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         :param requests: Set of new ticketing reservations
         :type requests: ReservationSet
+        :param node_id_to_reservations: Reservations allocated per node so far in this cycle; a new map if None
+        :type node_id_to_reservations: dict
         """
         if requests is not None:
             # Holds the Node Id to List of Reservation Ids allocated
             # This is used to check on the reservations allocated during this cycle to compute available resources
             # as the reservations are not updated in the database yet
-            node_id_to_reservations = {}
+            if node_id_to_reservations is None:
+                node_id_to_reservations = {}
             for reservation in requests.values():
                 if not reservation.is_ticketing():
                     continue
@@ -635,7 +645,7 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                         fail_message = error_msg
                     reservation.fail(message=fail_message)
 
-    def allocate_queue(self, *, start_cycle: int):
+    def allocate_queue(self, *, start_cycle: int, node_id_to_reservations: dict = None):
         """
         Process queued reservation requests and attempt ticketing.
 
@@ -645,6 +655,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         :param start_cycle: Start cycle to evaluate scheduling threshold
         :type start_cycle: int
+        :param node_id_to_reservations: Reservations allocated per node so far in this cycle; a new map if None
+        :type node_id_to_reservations: dict
         """
         if self.queue is None:
             return
@@ -652,7 +664,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
         # Holds the Node Id to List of Reservation Ids allocated
         # This is used to check on the reservations allocated during this cycle to compute available resources
         # as the reservations are not updated in the database yet
-        node_id_to_reservations = {}
+        if node_id_to_reservations is None:
+            node_id_to_reservations = {}
         for reservation in self.queue.values():
             status, node_id_to_reservations, error_msg = self.ticket(reservation=reservation,
                                                                      node_id_to_reservations=node_id_to_reservations)
@@ -2678,6 +2691,27 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         return existing_reservations
 
+    @staticmethod
+    def _in_cycle_link_bw(*, reservation: ABCReservationMixin) -> int:
+        """
+        Bandwidth to count for a reservation allocated in this cycle.
+
+        A renewal or modify has two slivers until the cycle is over: the one it holds and the one
+        just approved. The database rows, which are left out for such a reservation, were written
+        from the one it holds. The larger of the two is counted, so that neither a modify which
+        raises the bandwidth nor one which lowers it is undercounted.
+
+        :param reservation: reservation allocated in this cycle
+        :return: bandwidth in Mbps
+        """
+        result = 0
+        for resources in (reservation.get_resources(), reservation.get_approved_resources()):
+            sliver = resources.get_sliver() if resources is not None else None
+            capacities = sliver.capacities if sliver is not None else None
+            if capacities is not None and capacities.bw:
+                result = max(result, capacities.bw)
+        return result
+
     def get_existing_links(self, node_id: str, node_id_to_reservations: dict, start: datetime = None,
                            end: datetime = None, excludes: List[str] = None, include_ns: bool = True,
                            include_node: bool = True) -> dict[str, int]:
@@ -2724,11 +2758,22 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         # Only get Active or Ticketing reservations
         # Peak concurrent bandwidth within the window; reservations which do not overlap each other are not summed
-        existing = self.actor.get_plugin().get_database().get_links(node_id=node_id, rsv_type=res_type, states=states,
-                                                                    start=start, end=end, excludes=excludes,
-                                                                    peak=True)
-
         reservations_allocated_in_cycle = node_id_to_reservations.get(node_id, None)
+
+        # A reservation allocated in this cycle is counted below. If it is a renewal it is in the
+        # database as well, under its current lease, and must not be counted from there too.
+        excluded = {str(x) for x in excludes} if excludes else set()
+        db_excludes = list(excluded)
+        if reservations_allocated_in_cycle is not None:
+            for r in reservations_allocated_in_cycle.values():
+                rid = str(r.get_reservation_id())
+                if rid not in excluded:
+                    db_excludes.append(rid)
+
+        existing = self.actor.get_plugin().get_database().get_links(node_id=node_id, rsv_type=res_type, states=states,
+                                                                    start=start, end=end,
+                                                                    excludes=db_excludes if db_excludes else None,
+                                                                    peak=True)
 
         if reservations_allocated_in_cycle is None:
             return existing
@@ -2737,10 +2782,11 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
             existing = {}
 
         for r in reservations_allocated_in_cycle.values():
-            allocated_sliver = InventoryForType.get_allocated_sliver(reservation=r)
+            if str(r.get_reservation_id()) in excluded:
+                continue
             if node_id not in existing:
                 existing[node_id] = 0
-            existing[node_id] += allocated_sliver.capacities.bw
+            existing[node_id] += self._in_cycle_link_bw(reservation=r)
 
         return existing
 
