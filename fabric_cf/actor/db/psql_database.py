@@ -1620,16 +1620,47 @@ class PsqlDatabase:
             raise e
 
     def get_slc_id_by_slice_id(self, *, slice_id: str) -> int:
-        slices = self.get_slices(slice_id=slice_id)
-        if slices is None or len(slices) == 0:
+        """
+        Get the primary key of a slice. Only the key is read; the slice row carries the pickled
+        slice, which is not needed to refer to it.
+        @param slice_id slice guid
+        @return primary key of the slice
+        @raises DatabaseException if there is no such slice
+        """
+        session = self.get_session()
+        try:
+            row = None
+            if slice_id is not None:
+                # Same choice as get_slices() makes when a guid has more than one row
+                row = session.query(Slices.slc_id).filter(Slices.slc_guid == slice_id).order_by(
+                    desc(Slices.lease_end)).first()
+        except Exception as e:
+            session.rollback()
+            self.logger.error(Constants.EXCEPTION_OCCURRED.format(e))
+            raise e
+        if row is None:
             raise DatabaseException(self.OBJECT_NOT_FOUND.format("Slice", slice_id))
-        return slices[0]['slc_id']
+        return row[0]
 
     def get_rsv_id_by_reservation_id(self, *, reservation_id: str) -> int:
-        reservations = self.get_reservations(rid=reservation_id)
-        if reservations is None or len(reservations) == 0:
+        """
+        Get the primary key of a reservation. Only the key is read, not the pickled reservation.
+        @param reservation_id reservation guid
+        @return primary key of the reservation
+        @raises DatabaseException if there is no such reservation
+        """
+        session = self.get_session()
+        try:
+            row = None
+            if reservation_id is not None:
+                row = session.query(Reservations.rsv_id).filter(Reservations.rsv_resid == reservation_id).first()
+        except Exception as e:
+            session.rollback()
+            self.logger.error(Constants.EXCEPTION_OCCURRED.format(e))
+            raise e
+        if row is None:
             raise DatabaseException(self.OBJECT_NOT_FOUND.format("Reservation", reservation_id))
-        return reservations[0]['rsv_id']
+        return row[0]
 
     def get_delegations(self, *, slc_guid: str = None, states: List[int] = None) -> List[dict]:
         """
@@ -1641,9 +1672,9 @@ class PsqlDatabase:
         result = []
         session = self.get_session()
         try:
-            slc_id = self.get_slc_id_by_slice_id(slice_id=slc_guid)
             rows = session.query(Delegations)
             if slc_guid is not None:
+                slc_id = self.get_slc_id_by_slice_id(slice_id=slc_guid)
                 rows = rows.filter(Delegations.dlg_slc_id == slc_id)
             if states is not None:
                 rows = rows.filter(Delegations.dlg_state.in_(states))
