@@ -54,7 +54,7 @@ class RPCExecutor:
         try:
             logger.error("An error occurred while performing RPC. Error type={} {}".format(e.get_error_type(), e))
             from fabric_cf.actor.core.kernel.rpc_manager_singleton import RPCManagerSingleton
-            RPCManagerSingleton.get().remove_pending_request(request.request.get_message_id())
+            RPCManagerSingleton.get().remove_pending_request(guid=request.request.get_message_id())
             failed = FailedRPC(e=e, request=request)
             request.actor.queue_event(incoming=FailedRPCEvent(actor=request.actor, failed=failed))
         except Exception as e:
