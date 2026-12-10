@@ -772,6 +772,11 @@ class OrchestratorHandler:
                 old_graph_id = slice_obj.get_graph_id()
                 slice_obj.graph_id = asm_graph.get_graph_id()
 
+            # A modify which changes nothing keeps the graph the slice has. The graph loaded for the
+            # request is then used by nobody: the slice does not refer to it, and without sliver
+            # updates the slice is not queued.
+            new_graph_unused = old_graph_id is None and not modify_state
+
             config_props = slice_obj.get_config_properties()
             config_props[Constants.PROJECT_ID] = project
             config_props[Constants.TAGS] = ','.join(tags)
@@ -810,7 +815,17 @@ class OrchestratorHandler:
             except Exception as e:
                 self.logger.error(f"Slice {slice_id} modified; failed to log the event: {e}")
                 self.logger.error(traceback.format_exc())
-            return ResponseBuilder.get_reservation_summary(res_list=computed_reservations)
+            summary = ResponseBuilder.get_reservation_summary(res_list=computed_reservations)
+
+            if new_graph_unused:
+                # Best effort; failing to remove it leaves a stale graph and must not fail the request
+                try:
+                    FimHelper.delete_graph(graph_id=asm_graph.get_graph_id())
+                except Exception as e:
+                    self.logger.error(f"Slice {slice_id}: failed to remove the unused graph "
+                                      f"{asm_graph.get_graph_id()}: {e}")
+                    self.logger.error(traceback.format_exc())
+            return summary
         except Exception as e:
             # A graph the slice has adopted, or a queued slice is working with, is left in place
             if asm_graph is not None and not graph_adopted and not queued:
