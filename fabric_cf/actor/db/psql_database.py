@@ -671,6 +671,32 @@ class PsqlDatabase:
             raise e
         return result
 
+    # Number of ids sent in one IN (...) list
+    ID_CHUNK = 500
+
+    def get_slice_properties_by_ids(self, *, slc_ids: List[int]) -> Dict[int, bytes]:
+        """
+        Get the pickled slices for a set of slice primary keys, in one query per ID_CHUNK keys
+        @param slc_ids slice primary keys
+        @return pickled slice by primary key; a key without a row is left out
+        """
+        result = {}
+        slc_ids = [x for x in dict.fromkeys(slc_ids) if x is not None]
+        if not slc_ids:
+            return result
+        session = self.get_session()
+        try:
+            for i in range(0, len(slc_ids), self.ID_CHUNK):
+                rows = session.query(Slices.slc_id, Slices.properties).filter(
+                    Slices.slc_id.in_(slc_ids[i:i + self.ID_CHUNK]))
+                for slc_id, properties in rows.all():
+                    result[slc_id] = properties
+        except Exception as e:
+            session.rollback()
+            self.logger.error(Constants.EXCEPTION_OCCURRED.format(e))
+            raise e
+        return result
+
     def add_reservation(self, *, slc_guid: str, rsv_resid: str, rsv_category: int, rsv_state: int,
                         rsv_pending: int, rsv_joining: int, properties, lease_start: datetime = None,
                         lease_end: datetime = None, rsv_graph_node_id: str = None, oidc_claim_sub: str = None,
@@ -1920,6 +1946,32 @@ class PsqlDatabase:
 
             for row in rows.all():
                 result.append(self.generate_dict_from_row(row=row))
+        except Exception as e:
+            session.rollback()
+            self.logger.error(Constants.EXCEPTION_OCCURRED.format(e))
+            raise e
+        return result
+
+    def get_poas_by_sliver_ids(self, *, sliver_ids: List[str], states: list[int] = None) -> List[dict]:
+        """
+        Get the POAs of a set of slivers, in one query per ID_CHUNK slivers
+        @param sliver_ids sliver ids
+        @param states POA states
+        @return list of POAs, latest first, as get_poas returns them for one sliver
+        """
+        result = []
+        sliver_ids = list(dict.fromkeys(sliver_ids))
+        if not sliver_ids:
+            return result
+        session = self.get_session()
+        try:
+            for i in range(0, len(sliver_ids), self.ID_CHUNK):
+                rows = session.query(Poas).filter(Poas.sliver_id.in_(sliver_ids[i:i + self.ID_CHUNK]))
+                if states is not None:
+                    rows = rows.filter(Poas.state.in_(states))
+                rows = rows.order_by(desc(Poas.last_update_time))
+                for row in rows.all():
+                    result.append(self.generate_dict_from_row(row=row))
         except Exception as e:
             session.rollback()
             self.logger.error(Constants.EXCEPTION_OCCURRED.format(e))
