@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 from unittest import mock
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from fabric_cf.actor.core.common.constants import Constants
@@ -25,11 +24,9 @@ MODULE = "fabric_cf.actor.core.plugins.db.actor_database"
 
 
 def sqlite_database() -> PsqlDatabase:
-    db = PsqlDatabase.__new__(PsqlDatabase)
-    db.logger = logging.getLogger("test")
-    db.db_engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    db.session_factory = sessionmaker(bind=db.db_engine)
-    db.sessions = {}
+    db = PsqlDatabase(logger=logging.getLogger("test"),
+                      engine=create_engine("sqlite://", poolclass=StaticPool,
+                                           connect_args={"check_same_thread": False}))
     Base.metadata.create_all(db.db_engine)
     return db
 
