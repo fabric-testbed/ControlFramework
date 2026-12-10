@@ -120,7 +120,7 @@ class AnsibleHandlerProcessor(HandlerProcessor):
             with self.lock:
                 self.executor.shutdown(wait=True)
                 self.stopped = True
-                for f, u in self.futures:
+                for f, u, o, d in self.futures:
                     f.cancel()
 
                 temp = self.thread
@@ -141,14 +141,17 @@ class AnsibleHandlerProcessor(HandlerProcessor):
     def set_logger(self, *, logger):
         self.logger = logger
 
-    def queue_future(self, future: concurrent.futures.Future, unit: ConfigToken):
+    def queue_future(self, future: concurrent.futures.Future, unit: ConfigToken, operation: str = None,
+                     data: dict = None):
         """
         Queue an future on Future Processor timer queue
         @param future
         @param unit Unit being processed; This is needed
+        @param operation operation the handler was invoked for; reported if the handler fails to return a result
+        @param data data the handler was invoked with; identifies the POA to answer if the handler fails
         """
         with self.future_lock:
-            self.futures.append((future, unit))
+            self.futures.append((future, unit, operation, data))
             self.logger.debug("Added future to Future queue")
             self.future_lock.notify_all()
 
@@ -168,7 +171,7 @@ class AnsibleHandlerProcessor(HandlerProcessor):
                                           handler.get_module_name(), handler.get_properties(), unit, data,
                                           self.process_pool_lock)
 
-            self.queue_future(future=future, unit=unit)
+            self.queue_future(future=future, unit=unit, operation=operation, data=data)
             if unit:
                 self.logger.debug(f"Handler operation {operation} scheduled for Resource Type: {unit.get_resource_type()} "
                                   f"Unit: {unit.get_id()} Reservation: {unit.get_reservation_id()}")
@@ -176,11 +179,10 @@ class AnsibleHandlerProcessor(HandlerProcessor):
         except Exception as e:
             self.logger.error(f"Exception occurred {e}")
             self.logger.error(traceback.format_exc())
-            result = {Constants.PROPERTY_TARGET_NAME: operation,
-                      Constants.PROPERTY_TARGET_RESULT_CODE: Constants.RESULT_CODE_EXCEPTION,
-                      Constants.PROPERTY_ACTION_SEQUENCE_NUMBER: 0}
-
-            self.handler_complete(unit=unit, properties=result, old_unit=unit)
+            if unit is not None:
+                result = self.failure_result(operation=operation, unit=unit, data=data,
+                                             message=f"Handler could not be invoked: {type(e).__name__}: {e}")
+                self.handler_complete(unit=unit, properties=result, old_unit=unit)
         finally:
             self.logger.info(f"Executing {operation} completed")
 
@@ -214,18 +216,54 @@ class AnsibleHandlerProcessor(HandlerProcessor):
         finally:
             self.lock.release()
 
-    def process(self, future: concurrent.futures.Future, old_unit: ConfigToken):
+    @staticmethod
+    def failure_result(*, operation: str, unit: ConfigToken, message: str, data: dict = None) -> dict:
+        """
+        Result to report for a handler that did not produce one.
+        @param operation operation the handler was invoked for
+        @param unit unit the handler was invoked for
+        @param message what went wrong
+        @param data data the handler was invoked with
+        """
+        result = {Constants.PROPERTY_TARGET_NAME: operation,
+                  Constants.PROPERTY_TARGET_RESULT_CODE: Constants.RESULT_CODE_EXCEPTION,
+                  # The plugin ignores a result whose sequence number is not the unit's.
+                  Constants.PROPERTY_ACTION_SEQUENCE_NUMBER: unit.get_sequence(),
+                  Constants.PROPERTY_EXCEPTION_MESSAGE: message}
+        if operation == Constants.TARGET_POA:
+            # The authority answers the POA named here; without its id the request gets no answer.
+            data = data if isinstance(data, dict) else {}
+            result[Constants.PROPERTY_POA_INFO] = {"operation": data.get("operation"),
+                                                   Constants.POA_ID: data.get(Constants.POA_ID),
+                                                   Constants.PROPERTY_CODE: Constants.RESULT_CODE_EXCEPTION}
+        return result
+
+    def process(self, future: concurrent.futures.Future, old_unit: ConfigToken, operation: str = None,
+                data: dict = None):
+        """
+        Report the outcome of a handler to the plugin. The unit waits for this report, so it is
+        made for a handler that did not return a usable result as well: one that raised, one
+        whose worker process died, or one that returned something other than (properties, unit).
+        @param future future of the handler
+        @param old_unit unit the handler was invoked for
+        @param operation operation the handler was invoked for
+        @param data data the handler was invoked with
+        """
         if old_unit is None:
             return
         try:
-            self.logger.debug(f"Handler Execution completed Result: {future.result()}")
-            if future.exception() is not None:
-                self.logger.error(f"Exception occurred while executing the handler: {future.exception()}")
             properties, unit = future.result()
-            self.handler_complete(properties=properties, unit=unit, old_unit=old_unit)
-        except Exception as e:
-            self.logger.error(f"Exception occurred {e}")
+            if not isinstance(properties, dict) or unit is None:
+                raise TypeError(f"expected (properties, unit), got ({type(properties).__name__}, "
+                                f"{type(unit).__name__})")
+            self.logger.debug(f"Handler Execution completed Result: {properties}")
+        except (Exception, concurrent.futures.CancelledError) as e:
+            self.logger.error(f"Handler operation {operation} did not return a result: {e}")
             self.logger.error(traceback.format_exc())
+            properties = self.failure_result(operation=operation, unit=old_unit, data=data,
+                                             message=f"Handler did not return a result: {type(e).__name__}: {e}")
+            unit = old_unit
+        self.handler_complete(properties=properties, unit=unit, old_unit=old_unit)
 
     def process_futures(self):
         while True:
@@ -246,9 +284,9 @@ class AnsibleHandlerProcessor(HandlerProcessor):
 
                 if len(self.futures) > 0:
                     try:
-                        for f, u in self.futures:
+                        for f, u, o, d in self.futures:
                             if f.done():
-                                done.append((f, u))
+                                done.append((f, u, o, d))
 
                         for x in done:
                             self.futures.remove(x)
@@ -260,9 +298,9 @@ class AnsibleHandlerProcessor(HandlerProcessor):
 
             if len(done) > 0:
                 self.logger.debug(f"Processing {len(done)} futures")
-                for f, u in done:
+                for f, u, o, d in done:
                     try:
-                        self.process(future=f, old_unit=u)
+                        self.process(future=f, old_unit=u, operation=o, data=d)
                     except Exception as e:
                         self.logger.error(f"Error while processing event {type(f)}, {e}")
                         self.logger.error(traceback.format_exc())
