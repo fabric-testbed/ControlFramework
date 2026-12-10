@@ -10,7 +10,6 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from fabric_cf.actor.core.common.exceptions import DatabaseException
@@ -22,12 +21,9 @@ NOW = datetime.now(timezone.utc)
 
 class DbIdLookupsTest(unittest.TestCase):
     def setUp(self):
-        self.db = PsqlDatabase.__new__(PsqlDatabase)
-        self.db.logger = logging.getLogger("test")
-        self.db.db_engine = create_engine("sqlite://", poolclass=StaticPool,
-                                          connect_args={"check_same_thread": False})
-        self.db.session_factory = sessionmaker(bind=self.db.db_engine)
-        self.db.sessions = {}
+        self.db = PsqlDatabase(logger=logging.getLogger("test"),
+                               engine=create_engine("sqlite://", poolclass=StaticPool,
+                                                    connect_args={"check_same_thread": False}))
         Base.metadata.create_all(self.db.db_engine)
 
         # Every statement sent to the database, to see what a lookup reads

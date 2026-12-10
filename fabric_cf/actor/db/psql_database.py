@@ -26,6 +26,8 @@
 import logging
 import pickle
 import threading
+import functools
+import inspect
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import List, Tuple, Dict, Optional
@@ -54,28 +56,63 @@ def session_scope(psql_db_engine):
         session.close()
 
 
+def unit_of_work(method):
+    """
+    Makes a call into PsqlDatabase one unit of work: the session the call uses is closed when the
+    call returns. A method called by another method of the class shares the caller's session, and
+    only the outermost call closes it.
+    """
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        self._enter_call()
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._exit_call()
+    return wrapper
+
+
 class PsqlDatabase:
     """
     Implements interface to Postgres database
     """
     OBJECT_NOT_FOUND = "{} Not Found {}"
 
-    def __init__(self, *, user: str, password: str, database: str, db_host: str, logger):
-        # Connecting to PostgreSQL server at localhost using psycopg2 DBAPI
-        self.db_engine = create_engine("postgresql+psycopg2://{}:{}@{}/{}".format(user, password, db_host, database))
+    def __init__(self, *, user: str = None, password: str = None, database: str = None, db_host: str = None,
+                 logger=None, engine=None):
+        """
+        @param user database user
+        @param password database password
+        @param database database name
+        @param db_host database host
+        @param logger logger
+        @param engine engine to use instead of connecting to Postgres with the parameters above
+        """
+        if engine is None:
+            # Connecting to PostgreSQL server at localhost using psycopg2 DBAPI
+            engine = create_engine("postgresql+psycopg2://{}:{}@{}/{}".format(user, password, db_host, database))
+        self.db_engine = engine
         self.logger = logger
         self.session_factory = sessionmaker(bind=self.db_engine)
-        self.sessions = {}
+        # One session per thread, for the length of one call into this class; see unit_of_work
+        self.session_registry = scoped_session(self.session_factory)
+        self._calls = threading.local()
 
     def get_session(self):
-        thread_id = threading.get_ident()
-        session = None
-        if thread_id in self.sessions:
-            session = self.sessions.get(thread_id)
-        else:
-            session = scoped_session(self.session_factory)
-            self.sessions[thread_id] = session
-        return session
+        """
+        Session of the calling thread. It lives for one call into this class: when the outermost
+        call returns, the session is closed and its connection goes back to the pool.
+        """
+        return self.session_registry()
+
+    def _enter_call(self):
+        self._calls.depth = getattr(self._calls, 'depth', 0) + 1
+
+    def _exit_call(self):
+        self._calls.depth -= 1
+        if self._calls.depth == 0:
+            # Ends the transaction a read leaves open and returns the connection to the pool
+            self.session_registry.remove()
 
     def create_db(self):
         """
@@ -2031,6 +2068,12 @@ class PsqlDatabase:
             session.rollback()
             self.logger.error(Constants.EXCEPTION_OCCURRED.format(e))
             raise e
+
+# Every method of PsqlDatabase is a unit of work, apart from the ones which hand out or set up state
+_NOT_A_UNIT_OF_WORK = ('get_session', 'set_logger', '_enter_call', '_exit_call')
+for _name, _method in list(vars(PsqlDatabase).items()):
+    if inspect.isfunction(_method) and not _name.startswith('__') and _name not in _NOT_A_UNIT_OF_WORK:
+        setattr(PsqlDatabase, _name, unit_of_work(_method))
 
 
 def test():
