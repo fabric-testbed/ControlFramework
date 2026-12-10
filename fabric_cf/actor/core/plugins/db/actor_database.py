@@ -543,10 +543,10 @@ class ActorDatabase(ABCDatabase):
             raise
 
     def get_links(self, *, node_id: str, states: list[int], rsv_type: list[str], start: datetime = None,
-                  end: datetime = None, excludes: List[str] = None) -> Dict[str, int]:
+                  end: datetime = None, excludes: List[str] = None, peak: bool = False) -> Dict[str, int]:
         try:
             return self.db.get_links(node_id=node_id, states=states, rsv_type=rsv_type, start=start,
-                                     end=end, excludes=excludes)
+                                     end=end, excludes=excludes, peak=peak)
         except Exception as e:
             # Do not swallow DB/infra errors: returning None on failure would be read by
             # allocation logic as "no bandwidth in use", risking over-allocation.

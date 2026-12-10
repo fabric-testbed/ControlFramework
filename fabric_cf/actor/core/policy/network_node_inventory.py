@@ -24,7 +24,8 @@
 #
 # Author: Komal Thareja (kthare10@renci.org)
 import logging
-from typing import Tuple, List, Dict
+from datetime import datetime
+from typing import Tuple, List, Dict, Set, Callable, Optional
 
 from fabric_cf.actor.fim.fim_helper import FimHelper
 from fim.slivers.attached_components import AttachedComponentsInfo, ComponentSliver, ComponentType
@@ -42,20 +43,48 @@ from fabric_cf.actor.core.common.exceptions import BrokerException, ExceptionErr
 from fabric_cf.actor.core.kernel.reservation_states import ReservationOperation
 from fabric_cf.actor.core.policy.inventory_for_type import InventoryForType
 from fabric_cf.actor.core.util.id import ID
+from fabric_cf.actor.core.util.time_window import to_utc, usage_at_peaks
 
 
 class NetworkNodeInventory(InventoryForType):
     @staticmethod
+    def get_reservation_window(*, reservation: ABCReservationMixin) -> Optional[Tuple[datetime, datetime]]:
+        """
+        Compute the time window during which a reservation may hold resources.
+        Spans the current, approved and requested terms so that reservations being extended are
+        accounted for their full (possibly extended) duration
+        :param reservation: reservation
+        :return: (start, end) or None if the window cannot be determined
+        """
+        starts = []
+        ends = []
+        for term in [reservation.get_term(), reservation.get_approved_term(), reservation.get_requested_term()]:
+            if term is None:
+                continue
+            if term.get_start_time() is not None:
+                starts.append(to_utc(term.get_start_time()))
+            if term.get_end_time() is not None:
+                ends.append(to_utc(term.get_end_time()))
+        if len(starts) == 0 or len(ends) == 0:
+            return None
+        return min(starts), max(ends)
+
+    @staticmethod
     def check_capacities(*, rid: ID, requested_capacities: Capacities, delegated: Delegations,
                          existing_reservations: List[ABCReservationMixin],
-                         logger: logging.Logger) -> str:
+                         logger: logging.Logger, start: datetime = None, end: datetime = None) -> str:
         """
         Check if the requested capacities can be satisfied with the available capacities
+        When the requested window (start, end) is known, the capacities allocated to existing reservations
+        are only accounted for the reservations which overlap each other in time, i.e. the peak
+        concurrent usage within the window is used instead of the sum of all reservations in the window
         :param rid: reservation id of the reservation being served
         :param requested_capacities: Requested Capacities
         :param delegated: Delegated Capacities
         :param existing_reservations: Existing Reservations served by the same BQM node
         :param logger: logger
+        :param start: start of the requested window
+        :param end: end of the requested window
         :return: Delegation Id of the delegation which satisfies the request
         :raises: BrokerException in case the request cannot be satisfied
         """
@@ -63,7 +92,8 @@ class NetworkNodeInventory(InventoryForType):
 
         delegation_id, delegated_capacity = FimHelper.get_delegations(delegations=delegated)
 
-        # Remove allocated capacities to the reservations
+        # Capacities allocated to the reservations along with the window during which they are held
+        allocations = []
         if existing_reservations is not None:
             for reservation in existing_reservations:
                 if rid == reservation.get_reservation_id():
@@ -71,18 +101,22 @@ class NetworkNodeInventory(InventoryForType):
                 # For Active or Ticketed or Ticketing reservations; reduce the counts from available
                 resource_sliver = InventoryForType.get_allocated_sliver(reservation=reservation)
 
-                if resource_sliver is not None and isinstance(resource_sliver, NodeSliver):
+                if resource_sliver is not None and isinstance(resource_sliver, NodeSliver) and \
+                        resource_sliver.get_capacity_allocations() is not None:
                     logger.debug(
                         f"Excluding already assigned resources {resource_sliver.get_capacity_allocations()} to "
                         f"reservation# {reservation.get_reservation_id()}")
-                    delegated_capacity = delegated_capacity - resource_sliver.get_capacity_allocations()
+                    window = NetworkNodeInventory.get_reservation_window(reservation=reservation)
+                    allocations.append((window, resource_sliver.get_capacity_allocations()))
 
-        # Compare the requested against available
-        delegated_capacity = delegated_capacity - requested_capacities
-        negative_fields = delegated_capacity.negative_fields()
+        negative_fields = set()
+        for used in usage_at_peaks(allocations=allocations, start=start, end=end, zero=Capacities()):
+            available = delegated_capacity - used - requested_capacities
+            negative_fields.update(available.negative_fields())
+
         if len(negative_fields) > 0:
             raise BrokerException(error_code=ExceptionErrorCode.INSUFFICIENT_RESOURCES,
-                                  msg=f"{negative_fields}")
+                                  msg=f"{sorted(negative_fields)}")
         return delegation_id
 
     @staticmethod
@@ -100,7 +134,8 @@ class NetworkNodeInventory(InventoryForType):
     @staticmethod
     def __update_shared_nic_labels_and_capacities(*, available: ComponentSliver,
                                                   requested: ComponentSliver,
-                                                  logger: logging.Logger) -> ComponentSliver:
+                                                  logger: logging.Logger,
+                                                  blocked_vlans: Set[str] = None) -> ComponentSliver:
         """
         Update the shared NIC Labels and Capacities. Assign the 1st available PCI address/bdf to the requested component
         Traverse the available component's labels to find the index for bdf assigned
@@ -109,6 +144,8 @@ class NetworkNodeInventory(InventoryForType):
         interface post VM creation
         :param available: Available Component
         :param requested: Requested Component
+        :param blocked_vlans: VLANs which must not be allocated on this worker (e.g. stale switch config);
+        the PCI devices bound to them are skipped
         :return updated requested component with VLAN, MAC and IP information
         """
         # Check labels
@@ -143,8 +180,27 @@ class NetworkNodeInventory(InventoryForType):
 
         delegation_id, ifs_delegated_labels = FimHelper.get_delegations(delegations=ifs.get_label_delegations())
 
-        assigned_bdf = delegated_label.bdf[0]
-        assigned_numa = delegated_label.numa[0]
+        # Skip PCI devices whose delegated VLAN is blocked on this worker (e.g. stale switch
+        # config would make provisioning fail); the VLAN is not pushed to the switch for
+        # OpenStack-vNIC so blocked VLANs do not restrict it
+        usable_bdfs = delegated_label.bdf
+        if blocked_vlans and requested.get_model() != Constants.OPENSTACK_VNIC_MODEL and \
+                ifs_delegated_labels.vlan is not None:
+            usable_bdfs = []
+            for bdf in delegated_label.bdf:
+                vlan_for_bdf = ifs_delegated_labels.vlan[ifs_delegated_labels.bdf.index(bdf)]
+                if str(vlan_for_bdf) in blocked_vlans:
+                    logger.info(f"Excluding PCI device {bdf}; VLAN {vlan_for_bdf} is blocked")
+                    continue
+                usable_bdfs.append(bdf)
+            if len(usable_bdfs) == 0:
+                message = "No PCI devices with a usable VLAN available in the delegation"
+                logger.error(message)
+                raise BrokerException(error_code=ExceptionErrorCode.INSUFFICIENT_RESOURCES,
+                                      msg=f"{message}")
+
+        assigned_bdf = usable_bdfs[0]
+        assigned_numa = delegated_label.numa[delegated_label.bdf.index(assigned_bdf)]
 
         # Updated the Requested component with VLAN, BDF, MAC
         req_ns_name = next(iter(requested.network_service_info.network_services))
@@ -155,10 +211,15 @@ class NetworkNodeInventory(InventoryForType):
         # Check if the requested component's VLAN exists in the delegated labels
         if req_ifs.labels and req_ifs.labels.vlan and \
                 req_ifs.labels.vlan in ifs_delegated_labels.vlan:
+            if blocked_vlans and str(req_ifs.labels.vlan) in blocked_vlans:
+                message = f"Requested VLAN {req_ifs.labels.vlan} is blocked on this worker"
+                logger.error(message)
+                raise BrokerException(error_code=ExceptionErrorCode.INSUFFICIENT_RESOURCES,
+                                      msg=f"{message}")
             vlan_index = ifs_delegated_labels.vlan.index(req_ifs.labels.vlan)
             bdf_for_requested_vlan = ifs_delegated_labels.bdf[vlan_index]
-            
-            if bdf_for_requested_vlan in delegated_label.bdf:
+
+            if bdf_for_requested_vlan in usable_bdfs:
                 bdf_index = delegated_label.bdf.index(bdf_for_requested_vlan)
                 assigned_bdf = bdf_for_requested_vlan
                 assigned_numa = delegated_label.numa[bdf_index]
@@ -245,13 +306,15 @@ class NetworkNodeInventory(InventoryForType):
     @staticmethod
     def __check_component_labels_and_capacities(*, available: ComponentSliver, graph_id: str,
                                                 requested: ComponentSliver, logger: logging.Logger,
-                                                operation: ReservationOperation = ReservationOperation.Create) -> ComponentSliver:
+                                                operation: ReservationOperation = ReservationOperation.Create,
+                                                blocked_vlans: Set[str] = None) -> ComponentSliver:
         """
         Check if available component capacities, labels to match requested component
         :param available: available component
         :param graph_id: BQM graph id
         :param requested: requested component
         :param operation: operation
+        :param blocked_vlans: VLANs which must not be allocated for Shared NICs on this worker
         :return: requested component annotated with properties in case of success, None otherwise
         """
         if requested.get_model() is not None and \
@@ -279,7 +342,8 @@ class NetworkNodeInventory(InventoryForType):
             requested = NetworkNodeInventory.__update_shared_nic_labels_and_capacities(
                 available=available,
                 requested=requested,
-                logger=logger)
+                logger=logger,
+                blocked_vlans=blocked_vlans)
         else:
             requested.label_allocations = delegated_label
             if requested.get_type() == ComponentType.SmartNIC:
@@ -331,6 +395,10 @@ class NetworkNodeInventory(InventoryForType):
         else:
             excluded_labels = [allocated_labels.bdf]
 
+        if delegated_label is None or delegated_label.bdf is None:
+            logger.warning(f"Shared NIC {shared.get_name()} has no delegated PCI addresses")
+            return shared, True
+
         exists = False
         for e in excluded_labels:
             if e in delegated_label.bdf:
@@ -338,11 +406,18 @@ class NetworkNodeInventory(InventoryForType):
                 delegated_label.bdf.remove(e)
                 exists = True
 
-        # Exclude already allocated Shared NIC cards
-        if exists:
-            delegated_capacity -= allocated.get_capacity_allocations()
+        # Keep the delegated capacity in step with the PCI addresses that are actually left.
+        # Capacities defines __sub__ but not __isub__, so `delegated_capacity -= ...` would build
+        # a new object and rebind the local, leaving the delegation holding its original unit
+        # count. The component would then never be excluded even with every BDF allocated, and
+        # the next allocation would index an empty BDF list. The remaining BDFs are the source of
+        # truth, so derive the unit count from them and mutate the delegated object in place -
+        # the same way the BDF list itself is updated above.
+        remaining = len(delegated_label.bdf)
+        if exists and delegated_capacity is not None:
+            delegated_capacity.unit = remaining
 
-        return shared, (delegated_capacity.unit < 1)
+        return shared, (remaining < 1)
 
     @staticmethod
     def __exclude_allocated_component(*, graph_node: NodeSliver, available: ComponentSliver,
@@ -411,10 +486,44 @@ class NetworkNodeInventory(InventoryForType):
         return graph_node
 
     @staticmethod
+    def __component_unavailable_message(*, resource_model: str, graph_node: NodeSliver,
+                                        excluded_components: Dict[str, List[str]],
+                                        ns_components_lookup: Callable[[], Dict[str, List[str]]] = None,
+                                        logger: logging.Logger = None) -> str:
+        """
+        Build the error message when a requested component cannot be allocated on a worker
+        :param resource_model: requested component model
+        :param graph_node: BQM graph node (worker)
+        :param excluded_components: model -> BQM node ids of components excluded as already in use
+        :param ns_components_lookup: returns components in use by Network Services only; invoked lazily
+        :param logger: logger
+        :return: error message
+        """
+        message = f"Component of type: {resource_model} not available on worker: {graph_node.get_name()}"
+        if ns_components_lookup is None:
+            return message
+        excluded = excluded_components.get(resource_model, []) if resource_model is not None else \
+            [node_id for node_ids in excluded_components.values() for node_id in node_ids]
+        if not excluded:
+            return message
+        try:
+            ns_components = ns_components_lookup() or {}
+            held = [node_id for node_id in excluded if node_id in ns_components]
+            if held:
+                message += f" - {len(held)} matching component(s) are still attached to active network " \
+                           f"service(s) and cannot be allocated until those network services are released"
+        except Exception as e:
+            if logger is not None:
+                logger.error(f"Unable to determine components held by network services: {e}")
+        return message
+
+    @staticmethod
     def check_components(*, rid: ID, requested_components: AttachedComponentsInfo, graph_id: str,
                          graph_node: NodeSliver, existing_reservations: List[ABCReservationMixin],
                          existing_components: Dict[str, List[str]], logger: logging.Logger,
-                         operation: ReservationOperation = ReservationOperation.Create) -> AttachedComponentsInfo:
+                         operation: ReservationOperation = ReservationOperation.Create,
+                         blocked_vlans: Set[str] = None,
+                         ns_components_lookup: Callable[[], Dict[str, List[str]]] = None) -> AttachedComponentsInfo:
         """
         Check if the requested capacities can be satisfied with the available capacities
         :param rid: reservation id of the reservation being served
@@ -425,6 +534,8 @@ class NetworkNodeInventory(InventoryForType):
         :param existing_components: Existing components
         :param operation: Flag indicating if this is create or modify
         :param logger: logger
+        :param blocked_vlans: VLANs which must not be allocated for Shared NICs on this worker
+        :param ns_components_lookup: returns components in use by Network Services only; used for error reporting
         :return: Components updated with the corresponding BQM node ids
         :raises: BrokerException in case the request cannot be satisfied
         """
@@ -436,6 +547,9 @@ class NetworkNodeInventory(InventoryForType):
 
         logger.debug(f"Excluding components connected to Network Services: {existing_components}")
 
+        # Track components (by model) excluded as already in use;
+        # used to report a meaningful error if the request cannot be satisfied
+        excluded_components = {}
         if existing_components and len(existing_components):
             comps_to_remove = []
             for av in graph_node.attached_components_info.devices.values():
@@ -456,6 +570,7 @@ class NetworkNodeInventory(InventoryForType):
                                                                                                       logger=logger)
                 if exclude:
                     comps_to_remove.append(av)
+                    excluded_components.setdefault(av.get_model(), []).append(av.node_id)
 
             for c in comps_to_remove:
                 logger.debug(f"Excluding component: {c.get_name()}")
@@ -506,15 +621,18 @@ class NetworkNodeInventory(InventoryForType):
 
             if available_components is None or len(available_components) == 0:
                 raise BrokerException(error_code=ExceptionErrorCode.INSUFFICIENT_RESOURCES,
-                                      msg=f"Component of type: {resource_model} not available in "
-                                          f"graph node: {graph_node.node_id}")
+                                      msg=NetworkNodeInventory.__component_unavailable_message(
+                                          resource_model=resource_model, graph_node=graph_node,
+                                          excluded_components=excluded_components,
+                                          ns_components_lookup=ns_components_lookup, logger=logger))
 
             for component in available_components:
                 # check model matches the requested model
                 requested_component = NetworkNodeInventory.__check_component_labels_and_capacities(
                     available=component, graph_id=graph_id,
                     requested=requested_component,
-                    operation=operation, logger=logger)
+                    operation=operation, logger=logger,
+                    blocked_vlans=blocked_vlans)
 
                 if requested_component.get_node_map() is not None:
                     logger.info(f"Assigning {component.node_id} to component# "
@@ -527,14 +645,17 @@ class NetworkNodeInventory(InventoryForType):
 
             if requested_component.get_node_map() is None:
                 raise BrokerException(error_code=ExceptionErrorCode.INSUFFICIENT_RESOURCES,
-                                      msg=f"Component of type: {resource_model} not available in "
-                                          f"graph node: {graph_node.node_id}")
+                                      msg=NetworkNodeInventory.__component_unavailable_message(
+                                          resource_model=resource_model, graph_node=graph_node,
+                                          excluded_components=excluded_components,
+                                          ns_components_lookup=ns_components_lookup, logger=logger))
 
         return requested_components
 
     def __allocate_p4_switch(self, *, rid: ID, requested_sliver: NodeSliver, graph_id: str, graph_node: NodeSliver,
                              existing_reservations: List[ABCReservationMixin], existing_components: Dict[str, List[str]],
-                             operation: ReservationOperation = ReservationOperation.Create) -> Tuple[str, BaseSliver]:
+                             operation: ReservationOperation = ReservationOperation.Create,
+                             start: datetime = None, end: datetime = None) -> Tuple[str, BaseSliver]:
         """
         Allocate an extending or ticketing reservation for a P4 switch
 
@@ -545,6 +666,8 @@ class NetworkNodeInventory(InventoryForType):
         :param existing_components: Existing Components
         :param existing_reservations: Existing Reservations served by the same BQM node
         :param operation: Indicates if this is create or modify
+        :param start: start of the requested window; used to account for concurrent usage
+        :param end: end of the requested window; used to account for concurrent usage
 
         :return: Tuple of Delegation Id and the Requested Sliver annotated with BQM Node Id and other properties
         :raises: BrokerException in case the request cannot be satisfied
@@ -569,7 +692,8 @@ class NetworkNodeInventory(InventoryForType):
         # Check if Capacities can be satisfied
         delegation_id = self.check_capacities(rid=rid, requested_capacities=requested_capacities,
                                               delegated=graph_node.get_capacity_delegations(),
-                                              existing_reservations=existing_reservations, logger=self.logger)
+                                              existing_reservations=existing_reservations, logger=self.logger,
+                                              start=start, end=end)
         requested_sliver.capacity_allocations = Capacities()
         requested_sliver.capacity_allocations = Capacities.update(lab=requested_capacities)
         requested_sliver.label_allocations = Labels(local_name=graph_node.get_name())
@@ -584,7 +708,10 @@ class NetworkNodeInventory(InventoryForType):
 
     def allocate(self, *, rid: ID, requested_sliver: BaseSliver, graph_id: str, graph_node: BaseSliver,
                  existing_reservations: List[ABCReservationMixin], existing_components: Dict[str, List[str]],
-                 operation: ReservationOperation = ReservationOperation.Create) -> Tuple[str, BaseSliver]:
+                 operation: ReservationOperation = ReservationOperation.Create,
+                 blocked_vlans: Set[str] = None,
+                 ns_components_lookup: Callable[[], Dict[str, List[str]]] = None,
+                 start: datetime = None, end: datetime = None) -> Tuple[str, BaseSliver]:
         """
         Allocate an extending or ticketing reservation
         :param rid: reservation id of the reservation to be allocated
@@ -594,6 +721,10 @@ class NetworkNodeInventory(InventoryForType):
         :param existing_components: Existing Components
         :param existing_reservations: Existing Reservations served by the same BQM node
         :param operation: Indicates if this is create or modify
+        :param blocked_vlans: VLANs which must not be allocated for Shared NICs on this worker
+        :param ns_components_lookup: returns components in use by Network Services only; used for error reporting
+        :param start: start of the requested window; used to account for concurrent usage
+        :param end: end of the requested window; used to account for concurrent usage
         :return: Tuple of Delegation Id and the Requested Sliver annotated with BQM Node Id and other properties
         :raises: BrokerException in case the request cannot be satisfied
         """
@@ -616,7 +747,8 @@ class NetworkNodeInventory(InventoryForType):
         if requested_sliver.get_type() == NodeType.Switch:
             return self.__allocate_p4_switch(rid=rid, requested_sliver=requested_sliver, graph_id=graph_id,
                                              graph_node=graph_node, existing_reservations=existing_reservations,
-                                             existing_components=existing_components, operation=operation)
+                                             existing_components=existing_components, operation=operation,
+                                             start=start, end=end)
 
         delegation_id = None
         requested_capacities = None
@@ -635,7 +767,8 @@ class NetworkNodeInventory(InventoryForType):
         # Check if Capacities can be satisfied
         delegation_id = self.check_capacities(rid=rid, requested_capacities=requested_capacities,
                                               delegated=graph_node.get_capacity_delegations(),
-                                              existing_reservations=existing_reservations, logger=self.logger)
+                                              existing_reservations=existing_reservations, logger=self.logger,
+                                              start=start, end=end)
 
         # Check if Components can be allocated
         if requested_sliver.attached_components_info is not None:
@@ -647,7 +780,9 @@ class NetworkNodeInventory(InventoryForType):
                 existing_reservations=existing_reservations,
                 existing_components=existing_components,
                 operation=operation,
-                logger=self.logger)
+                logger=self.logger,
+                blocked_vlans=blocked_vlans,
+                ns_components_lookup=ns_components_lookup)
 
         # Do this only for create
         if operation == ReservationOperation.Create:
