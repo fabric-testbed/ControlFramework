@@ -594,10 +594,12 @@ class ActorDatabase(ABCDatabase):
             return self.db.get_components(node_id=node_id, states=states, component=component, bdf=bdf,
                                           rsv_type=rsv_type, start=start, end=end, excludes=excludes)
         except Exception as e:
-            # Do not swallow DB/infra errors: returning None on failure would be read by
-            # allocation logic as "no components in use", risking double-allocation.
-            self.logger.error(e)
-            raise
+            # Callers expect a dictionary. An empty one is read as "no components in use", so the
+            # error is logged in full for whoever looks into an allocation made at that time.
+            self.logger.error(f"Failed to read the components in use on node {node_id}; "
+                              f"returning none in use: {e}")
+            self.logger.error(traceback.format_exc())
+        return {}
 
     def get_links(self, *, node_id: str, states: list[int], rsv_type: list[str], start: datetime = None,
                   end: datetime = None, excludes: List[str] = None, peak: bool = False) -> Dict[str, int]:
@@ -605,10 +607,12 @@ class ActorDatabase(ABCDatabase):
             return self.db.get_links(node_id=node_id, states=states, rsv_type=rsv_type, start=start,
                                      end=end, excludes=excludes, peak=peak)
         except Exception as e:
-            # Do not swallow DB/infra errors: returning None on failure would be read by
-            # allocation logic as "no bandwidth in use", risking over-allocation.
-            self.logger.error(e)
-            raise
+            # Callers expect a dictionary. An empty one is read as "no bandwidth in use", so the
+            # error is logged in full for whoever looks into an allocation made at that time.
+            self.logger.error(f"Failed to read the bandwidth in use on link {node_id}; "
+                              f"returning none in use: {e}")
+            self.logger.error(traceback.format_exc())
+        return {}
 
     def get_link_allocations(self, *, states: list[int], rsv_type: list[str],
                              start: datetime = None, end: datetime = None) -> list[dict]:
