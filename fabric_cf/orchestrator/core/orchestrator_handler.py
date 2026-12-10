@@ -40,6 +40,8 @@ from fim.slivers.base_sliver import BaseSliver
 from fim.slivers.network_node import NodeSliver
 from fim.slivers.network_service import NetworkServiceSliver
 from fim.user import GraphFormat
+from fim.graph.abc_property_graph import PropertyGraphImportException
+from fim.user.model_element import TopologyException
 from fim.user.topology import ExperimentTopology
 
 from fabric_cf.actor.core.common.event_logger import EventLoggerSingleton
@@ -470,8 +472,7 @@ class OrchestratorHandler:
 
             # Validate the slice graph
             create_ts = time.time()
-            topology = ExperimentTopology(graph_string=slice_graph, importer=NetworkXGraphImporterDisjoint())
-            topology.validate()
+            topology = self.__load_topology(slice_graph=slice_graph)
             self.logger.info(f"TV validate: TIME= {time.time() - create_ts:.0f}")
 
             create_ts = time.time()
@@ -735,8 +736,7 @@ class OrchestratorHandler:
                                             f"try again later")
 
             # Validate the slice graph
-            topology = ExperimentTopology(graph_string=slice_graph, importer=NetworkXGraphImporterDisjoint())
-            topology.validate()
+            topology = self.__load_topology(slice_graph=slice_graph)
 
             asm_graph = FimHelper.get_neo4j_asm_graph(slice_graph=slice_graph)
 
@@ -1098,6 +1098,36 @@ class OrchestratorHandler:
 
         return new_time
 
+    @staticmethod
+    def __load_topology(*, slice_graph: str) -> ExperimentTopology:
+        """
+        Load and validate the slice graph sent by the user.
+
+        Only what FIM reports about the graph itself is passed on to the user. Any other failure
+        is unexpected and is left to be reported as an internal error.
+        :param slice_graph: slice graph
+        :return: topology
+        :raises OrchestratorException: Bad request, saying what is wrong with the graph
+        """
+        topology = None
+        try:
+            topology = ExperimentTopology(graph_string=slice_graph, importer=NetworkXGraphImporterDisjoint())
+            topology.validate()
+            return topology
+        except Exception as e:
+            # The caller only cleans up a topology it was given
+            if topology is not None and topology.graph_model is not None:
+                topology.graph_model.delete_graph()
+            if isinstance(e, TopologyException):
+                # A constraint the requested topology does not meet
+                raise OrchestratorException(message=f"Invalid slice graph: {e}",
+                                            http_error_code=BAD_REQUEST) from e
+            if isinstance(e, PropertyGraphImportException):
+                # The text names the temporary file the graph was read from; not for the user
+                raise OrchestratorException(message="Invalid slice graph: the graph could not be read",
+                                            http_error_code=BAD_REQUEST) from e
+            raise
+
     def __compute_lease_end_time(self, lease_end_time: datetime = None, allow_long_lived: bool = False,
                                  project_id: str = None,
                                  lifetime: int = Constants.DEFAULT_LEASE_IN_HOURS) -> tuple[datetime, datetime]:
@@ -1109,13 +1139,14 @@ class OrchestratorHandler:
         :param project_id: Project ID to check for special duration limits.
         :param lifetime: Requested lease duration in hours. Defaults to the system-defined lease duration.
         :return: A tuple containing the start time (current time) and the computed end time.
-        :raises ValueError: If the lease end time is in the past.
+        :raises OrchestratorException: Bad request, if the lease end time is in the past.
         """
         base_time = datetime.now(timezone.utc)
 
         # Raise an error if lease_end_time is in the past
         if lease_end_time and lease_end_time < base_time:
-            raise ValueError("Requested lease end time is in the past.")
+            raise OrchestratorException(message="Requested lease end time is in the past.",
+                                        http_error_code=BAD_REQUEST)
 
         default_max_duration = (Constants.LONG_LIVED_SLICE_TIME_WEEKS
                                 if allow_long_lived else Constants.DEFAULT_MAX_DURATION_IN_WEEKS).total_seconds()
