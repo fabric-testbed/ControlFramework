@@ -105,6 +105,8 @@ class EventProcessor:
         self.thread_lock = threading.Lock()
         self.condition = threading.Condition()
         self.thread = None
+        # Tells the current worker thread to exit; every worker gets its own
+        self.stop_event = None
         self.shutdown = False
         self.name = name
         if logger is None:
@@ -118,6 +120,7 @@ class EventProcessor:
         del state['thread_lock']
         del state['condition']
         del state['thread']
+        del state['stop_event']
         del state['shutdown']
         del state['logger']
 
@@ -126,6 +129,8 @@ class EventProcessor:
         self.thread_lock = threading.Lock()
         self.condition = threading.Condition()
         self.thread = None
+        # Tells the current worker thread to exit; every worker gets its own
+        self.stop_event = None
         self.shutdown = False
         self.logger = None
 
@@ -138,7 +143,11 @@ class EventProcessor:
             if self.thread is not None:
                 raise EventProcessorException(f"Event Processor {self.name} has already been started")
 
-            self.thread = threading.Thread(target=self.__run)
+            # A worker is told to exit through its own event, so that a processor started again
+            # while the previous worker is still on its way out does not keep that one alive.
+            self.stop_event = threading.Event()
+            self.shutdown = False
+            self.thread = threading.Thread(target=self.__run, args=(self.stop_event,))
             self.thread.setName(self.name)
             self.thread.setDaemon(True)
             self.thread.start()
@@ -147,16 +156,29 @@ class EventProcessor:
             self.thread_lock.release()
 
     def stop(self):
-        self.shutdown = True
+        """
+        Stop the worker thread and wait for it to exit. Events still queued are not processed.
+        """
         with self.thread_lock:
             temp = self.thread
+            stop_event = self.stop_event
             self.thread = None
-            if temp is not None:
-                self.logger.warning(f"It seems that the Event Processor {self.name} thread is running. Interrupting it")
-                try:
-                    temp.join()
-                except Exception as e:
-                    self.logger.error(f"Could not join Event Processor {self.name} thread {e}")
+            self.stop_event = None
+            self.shutdown = True
+
+        # The worker waits on the condition while its queue is empty; wake it up to see its event.
+        with self.condition:
+            if stop_event is not None:
+                stop_event.set()
+            self.condition.notify_all()
+
+        # Join without thread_lock: the worker takes it to check which thread it is on.
+        if temp is not None and temp is not threading.current_thread():
+            self.logger.debug(f"Waiting for the Event Processor {self.name} thread to exit")
+            try:
+                temp.join()
+            except Exception as e:
+                self.logger.error(f"Could not join Event Processor {self.name} thread {e}")
 
     def enqueue(self, incoming):
         try:
@@ -228,16 +250,13 @@ class EventProcessor:
                 self.logger.error(f"Error while processing event {type(event)}, {e}")
                 self.logger.error(traceback.format_exc())
 
-    def __run(self):
+    def __run(self, stop_event: threading.Event):
         while True:
             with self.condition:
-                while not self.shutdown and self.event_queue.empty():
+                while not stop_event.is_set() and self.event_queue.empty():
                     self.condition.wait()
 
-            if self.shutdown:
-                break
-
-            if self.shutdown:
+            if stop_event.is_set():
                 self.logger.info(f"Event Processor {self.name} exiting")
                 return
 
