@@ -23,6 +23,8 @@
 #
 #
 # Author: Komal Thareja (kthare10@renci.org)
+import logging
+import uuid
 from http.client import BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND
 from typing import Union
 
@@ -42,7 +44,28 @@ def get_token() -> str:
     return result
 
 
+INTERNAL_ERROR_MESSAGE = "Internal server error. Reference: {}"
+
+
+def _logger() -> logging.Logger:
+    """
+    Orchestrator logger, or the module logger when the container is not initialized
+    """
+    try:
+        from fabric_cf.actor.core.container.globals import GlobalsSingleton
+        return GlobalsSingleton.get().get_logger()
+    except Exception:
+        return logging.getLogger(__name__)
+
+
 def cors_error_response(error: Union[OrchestratorException, Exception]) -> cors_response:
+    """
+    Turn an exception into the error response sent to the client.
+
+    The message of an OrchestratorException is written for the client and is passed on. Any other
+    exception is unexpected; its text may name hosts, graph ids or code and stays in the log. The
+    client gets a reference which identifies the log entry.
+    """
     if isinstance(error, OrchestratorException):
         if error.get_http_error_code() == BAD_REQUEST:
             return cors_400(details=str(error))
@@ -54,8 +77,11 @@ def cors_error_response(error: Union[OrchestratorException, Exception]) -> cors_
             return cors_404(details=str(error))
         else:
             return cors_500(details=str(error))
-    else:
-        return cors_500(details=str(error))
+
+    reference = uuid.uuid4().hex[:12]
+    _logger().error(f"Internal server error reference {reference}: {type(error).__name__}: {error}",
+                    exc_info=(type(error), error, error.__traceback__))
+    return cors_500(details=INTERNAL_ERROR_MESSAGE.format(reference))
 
 
 def cors_success_response(response_body) -> cors_response:
