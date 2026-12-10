@@ -672,26 +672,30 @@ class Kernel:
                     reservation.unlock()
                     self.reservations.remove(reservation=reservation)
 
-        try:
-            self.lock.acquire()
-            delegations_to_be_removed = []
-            for delegation in self.delegations.values():
-                if delegation.is_closed():
-                    try:
-                        delegation.get_slice_object().lock_slice()
-                        delegation.get_slice_object().unregister_delegation(delegation=delegation)
-                    except Exception as e:
-                        self.logger.error(f"An error occurred during purge for "
-                                          f"delegation #{delegation.get_delegation_id()} e:{e}")
-                    finally:
-                        delegation.get_slice_object().unlock_slice()
-                        delegations_to_be_removed.append(delegation.get_delegation_id())
+        # As in tick(), the kernel lock is not held while waiting for a slice. Each closed delegation
+        # is removed with its slice locked first and the kernel lock second, the order registration
+        # uses, so that the slice and the kernel table change together.
+        with self.lock:
+            closed_delegations = [d for d in self.delegations.values() if d.is_closed()]
 
-            for d in delegations_to_be_removed:
-                if d in self.delegations:
-                    self.delegations.pop(d)
-        finally:
-            self.lock.release()
+        for delegation in closed_delegations:
+            did = delegation.get_delegation_id()
+            slice_object = delegation.get_slice_object()
+            try:
+                slice_object.lock_slice()
+                with self.lock:
+                    # Leave it alone if it was removed, or its id registered again, in the meantime
+                    if self.delegations.get(did) is not delegation:
+                        continue
+                    try:
+                        slice_object.unregister_delegation(delegation=delegation)
+                    finally:
+                        self.delegations.pop(did)
+            except Exception as e:
+                self.logger.error(f"An error occurred during purge for delegation #{did} e:{e}")
+            finally:
+                if slice_object is not None:
+                    slice_object.unlock_slice()
 
     def query(self, *, properties: dict):
         """
@@ -1262,12 +1266,14 @@ class Kernel:
         """
         try:
             begin = time.time()
-            try:
-                self.lock.acquire()
-                for delegation in self.delegations.values():
-                    self.__probe_pending_delegation(delegation=delegation)
-            finally:
-                self.lock.release()
+            # The kernel lock is only held to read the table, never while a delegation or a slice
+            # is locked. Registration locks the delegation and the slice first and the kernel
+            # last; holding the kernel lock across a probe is the opposite order and can
+            # deadlock the tick against a registration on another thread.
+            with self.lock:
+                delegations = list(self.delegations.values())
+            for delegation in delegations:
+                self.__probe_pending_delegation(delegation=delegation)
             self.logger.info(f"KERNEL DEL TICK TIME: {time.time() - begin:.0f}")
 
             begin = time.time()
@@ -1276,12 +1282,9 @@ class Kernel:
             self.logger.info(f"KERNEL RES TICK TIME: {time.time() - begin:.0f} {self.reservations.size()}")
 
             begin = time.time()
-            try:
-                self.lock.acquire()
-                for slice_obj in self.slices.get_client_slices():
-                    self.__probe_pending_slices(slice_obj=slice_obj)
-            finally:
-                self.lock.release()
+            # get_client_slices returns a copy made under the slice table's own lock
+            for slice_obj in self.slices.get_client_slices():
+                self.__probe_pending_slices(slice_obj=slice_obj)
             self.logger.info(f"KERNEL SLC TICK TIME: {time.time() - begin:.0f}")
 
             begin = time.time()
