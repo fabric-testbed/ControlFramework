@@ -137,13 +137,52 @@ class ModifySliceRollbackTest(unittest.TestCase):
         self.assertEqual(["summary"], self.modify())
         self.assertEqual([OLD_GRAPH], self.deleted_graphs())
 
-    def test_modify_without_changes_does_not_touch_the_old_graph(self):
+    def no_changes(self):
         self.slice_wrapper.has_sliver_updates_at_authority.return_value = False
         self.slice_wrapper.has_meta_data_updates.return_value = False
-        self.modify()
+
+    def test_modify_without_changes_keeps_the_old_graph_and_removes_the_new_one(self):
+        # Nothing refers to the graph loaded for the request; it used to be left behind
+        self.no_changes()
+        self.assertEqual(["summary"], self.modify())
         self.assertEqual(OLD_GRAPH, self.slice_obj.graph_id)
-        self.assertNotIn(OLD_GRAPH, self.deleted_graphs())
+        self.assertEqual([NEW_GRAPH], self.deleted_graphs())
         self.defer_thread.queue_slice.assert_not_called()
+
+    def test_modify_without_a_topology_difference_removes_the_new_graph(self):
+        self.slice_wrapper.modify.return_value = (None, [])
+        self.slice_wrapper.has_sliver_updates_at_authority.return_value = False
+        self.assertEqual(["summary"], self.modify())
+        self.assertEqual(OLD_GRAPH, self.slice_obj.graph_id)
+        self.assertEqual([NEW_GRAPH], self.deleted_graphs())
+
+    def test_failure_to_remove_the_unused_graph_does_not_fail_the_modify(self):
+        self.no_changes()
+        self.fim_helper.delete_graph.side_effect = RuntimeError("neo4j down")
+        self.assertEqual(["summary"], self.modify())
+        self.assertEqual([NEW_GRAPH], self.deleted_graphs())
+
+    def test_unused_graph_is_removed_once_when_the_modify_fails_at_the_end(self):
+        self.no_changes()
+        self.response_builder.get_reservation_summary.side_effect = RuntimeError("cannot build response")
+        with self.assertRaises(RuntimeError):
+            self.modify()
+        self.assertEqual([NEW_GRAPH], self.deleted_graphs())
+
+    def test_modify_of_user_data_only_adopts_the_new_graph_without_queueing(self):
+        self.slice_wrapper.has_sliver_updates_at_authority.return_value = False
+        self.slice_wrapper.has_meta_data_updates.return_value = True
+        self.modify()
+        self.assertEqual(NEW_GRAPH, self.slice_obj.graph_id)
+        self.assertEqual([OLD_GRAPH], self.deleted_graphs())
+        self.defer_thread.queue_slice.assert_not_called()
+
+    def test_new_graph_is_kept_when_slivers_change_but_the_slice_is_not_saved_with_it(self):
+        # Queued for the sliver updates; the queued slice works with the new graph
+        self.controller.update_slice.return_value = False
+        self.modify()
+        self.assertEqual([], self.deleted_graphs())
+        self.defer_thread.queue_slice.assert_called_once()
 
 
 if __name__ == "__main__":
