@@ -710,6 +710,11 @@ class OrchestratorHandler:
         """
         asm_graph = None
         topology = None
+        # Set once the slice in the database refers to the new graph; from then on the new graph
+        # belongs to the slice and is not removed if something fails
+        graph_adopted = False
+        # Set once the slice is handed to the thread which demands its reservations
+        queued = False
         try:
             controller = self.controller_state.get_management_actor()
             self.logger.debug(f"modify_slice invoked for Controller: {controller}")
@@ -758,13 +763,14 @@ class OrchestratorHandler:
 
             # Slice has sliver modifications - add/remove/update for slivers requiring AM updates
             modify_state = slice_object.has_sliver_updates_at_authority()
+            old_graph_id = None
             meta_data_updates = slice_object.has_meta_data_updates(topology_diff=topology_diff)
 
             if topology_diff is not None and (modify_state or meta_data_updates):
                 slice_object.update_topology(topology=topology)
-                FimHelper.delete_graph(graph_id=slice_obj.get_graph_id())
-                graph_id = asm_graph.get_graph_id()
-                slice_obj.graph_id = graph_id
+                # The old graph is removed below, once the slice is saved with the new one
+                old_graph_id = slice_obj.get_graph_id()
+                slice_obj.graph_id = asm_graph.get_graph_id()
 
             config_props = slice_obj.get_config_properties()
             config_props[Constants.PROJECT_ID] = project
@@ -773,7 +779,18 @@ class OrchestratorHandler:
             slice_obj.set_config_properties(value=config_props)
             slice_obj.state = SliceState.Modifying.value
 
-            if not controller.update_slice(slice_obj=slice_obj, modify_state=modify_state):
+            if controller.update_slice(slice_obj=slice_obj, modify_state=modify_state):
+                if old_graph_id is not None:
+                    graph_adopted = True
+                    # The slice is saved with the new graph. Failing to remove the old one leaves a
+                    # stale graph behind, which must not stop the modify from being carried out.
+                    try:
+                        FimHelper.delete_graph(graph_id=old_graph_id)
+                    except Exception as e:
+                        self.logger.error(f"Slice {slice_id}: failed to remove the old graph {old_graph_id}: {e}")
+                        self.logger.error(traceback.format_exc())
+            else:
+                # The slice in the database still refers to the old graph; keep it
                 self.logger.error(f"Failed to update slice: {slice_id} error: {controller.get_last_error()}")
 
             if modify_state:
@@ -781,15 +798,22 @@ class OrchestratorHandler:
                 # Demand thread is responsible for demanding the reservations
                 # Helps improve the create response time
                 self.controller_state.get_defer_thread().queue_slice(controller_slice=slice_object)
+                queued = True
             # Sliver has meta data update
             else:
                 self.logger.debug("Slice only has UserData updates")
 
-            EventLoggerSingleton.get().log_slice_event(slice_object=slice_obj, action=ActionId.modify,
-                                                       topology=topology)
+            # The modify is on its way; a failure to record it must not fail the request
+            try:
+                EventLoggerSingleton.get().log_slice_event(slice_object=slice_obj, action=ActionId.modify,
+                                                           topology=topology)
+            except Exception as e:
+                self.logger.error(f"Slice {slice_id} modified; failed to log the event: {e}")
+                self.logger.error(traceback.format_exc())
             return ResponseBuilder.get_reservation_summary(res_list=computed_reservations)
         except Exception as e:
-            if asm_graph is not None:
+            # A graph the slice has adopted, or a queued slice is working with, is left in place
+            if asm_graph is not None and not graph_adopted and not queued:
                 FimHelper.delete_graph(graph_id=asm_graph.get_graph_id())
 
             self.logger.error(traceback.format_exc())
