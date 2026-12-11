@@ -25,14 +25,13 @@
 # Author: Komal Thareja (kthare10@renci.org)
 import queue
 import threading
-import time
 import traceback
 
 from fabric_cf.actor.core.time.actor_clock import ActorClock
 
 from fabric_cf.actor.core.kernel.reservation_states import ReservationStates
 from fabric_cf.actor.core.util.id import ID
-from fabric_cf.actor.core.util.iterable_queue import IterableQueue
+from fabric_cf.actor.core.util.iterable_queue import wait_for_batch
 from fabric_cf.orchestrator.core.exceptions import OrchestratorException
 from fabric_cf.orchestrator.core.orchestrator_slice_wrapper import OrchestratorSliceWrapper
 
@@ -45,9 +44,13 @@ class AdvanceSchedulingThread:
     without identifying the start time and waiting for the slivers to be demanded
     """
 
+    # Queued by stop() to wake the thread
+    STOP = object()
+    # Upper bound on one wait for work; the queue wakes the thread as soon as a slice arrives
+    IDLE_WAIT_SECONDS = 5
+
     def __init__(self, *, kernel):
         self.slice_queue = queue.Queue()
-        self.slice_avail_condition = threading.Condition()
         self.thread_lock = threading.Lock()
         self.thread = None
         self.stopped = False
@@ -99,9 +102,7 @@ class AdvanceSchedulingThread:
                 self.logger.warning(f"It seems that the {self.__class__.__name__} is running. "
                                     f"Interrupting it")
                 try:
-                    # TODO find equivalent of interrupt
-                    with self.slice_avail_condition:
-                        self.slice_avail_condition.notify_all()
+                    self.slice_queue.put_nowait(self.STOP)
                     temp.join()
                 except Exception as e:
                     self.logger.error(f"Could not join {self.__class__.__name__} thread {e}")
@@ -113,22 +114,14 @@ class AdvanceSchedulingThread:
         """
         self.logger.debug(f"{self.__class__.__name__} started")
         while True:
-            slices = []
-            if not self.stopped and self.slice_queue.empty():
-                time.sleep(0.001)
+            # Blocks until a slice is queued; stop() queues STOP to wake it
+            slices = wait_for_batch(source_queue=self.slice_queue, timeout=self.IDLE_WAIT_SECONDS)
 
             if self.stopped:
                 self.logger.info(f"{self.__class__.__name__} exiting")
                 return
 
-            if not self.slice_queue.empty():
-                try:
-                    for s in IterableQueue(source_queue=self.slice_queue):
-                        slices.append(s)
-                except Exception as e:
-                    self.logger.error(f"Error while adding slice to slice queue! e: {e}")
-                    self.logger.error(traceback.format_exc())
-
+            slices = [s for s in slices if s is not self.STOP]
             if len(slices) > 0:
                 self.logger.debug(f"Processing {len(slices)} slices")
                 for s in slices:

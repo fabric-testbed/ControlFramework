@@ -73,11 +73,9 @@ def main():
             # Start up the server to expose the metrics.
             waitress.serve(app, port=int(rest_port_str), threads=8)
 
-            while True:
-                time.sleep(0.0001)
-                if h.interrupted:
-                    GlobalsSingleton.get().stop()
-                    OrchestratorKernelSingleton.get().stop_threads()
+            h.wait_for_interrupt()
+            GlobalsSingleton.get().stop()
+            OrchestratorKernelSingleton.get().stop_threads()
     except Exception:
         traceback.print_exc()
 

@@ -1192,7 +1192,8 @@ class FimHelper:
                 idx += 1
             query = node_query + " ".join(component_clauses) + " RETURN collect(n.NodeID) as candidate_ids"
 
-        print(f'**** Resulting query {query=}')
+        from fabric_cf.actor.core.container.globals import GlobalsSingleton
+        GlobalsSingleton.get().get_logger().debug(f"Candidate node query: {query}")
 
         with combined_broker_model.driver.session() as session:
 
