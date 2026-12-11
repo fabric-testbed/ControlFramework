@@ -47,6 +47,7 @@ from fim.slivers.network_service import ServiceType
 
 from fabric_cf.actor.core.container.maintenance import Maintenance
 from fabric_cf.actor.core.kernel.reservation_states import ReservationStates
+from fabric_cf.actor.core.util.phase_timer import PhaseTimer
 
 if TYPE_CHECKING:
     from fabric_cf.actor.core.apis.abc_database import ABCDatabase
@@ -80,6 +81,7 @@ class AggregatedBQMPlugin:
         return Maintenance.effective_site_maintenance_info(site_name=site_name, maint_info=maint_info)
 
     @staticmethod
+    @PhaseTimer.timed("occupied_vlans")
     def occupied_vlans(db: ABCDatabase, node_id: str, component_name: str, start: datetime = None,
                        end: datetime = None) -> List[str]:
         """
@@ -111,6 +113,7 @@ class AggregatedBQMPlugin:
         return result
 
     @staticmethod
+    @PhaseTimer.timed("occupied_link_capacity")
     def occupied_link_capacity(*, db: ABCDatabase, node_id: str,
                                start: Optional[datetime], end: Optional[datetime]) -> Optional[str]:
         """
@@ -145,6 +148,7 @@ class AggregatedBQMPlugin:
             return Capacities(bw=bw_used).to_json()
 
     @staticmethod
+    @PhaseTimer.timed("occupied_node_capacity")
     def occupied_node_capacity(*, db: ABCDatabase, node_id: str, start: Optional[datetime],
                                end: Optional[datetime]) -> Tuple[Capacities, Dict[ComponentType, Dict[str, Capacities]]]:
         """
@@ -246,12 +250,14 @@ class AggregatedBQMPlugin:
         # do a one-pass aggregation of servers, their components and interfaces
         # and some flags (e.g. PTP availability)
         # this includes facilities
-        nnodes = cbm.get_all_nodes_by_class(label=ABCPropertyGraph.CLASS_NetworkNode)
+        with PhaseTimer.phase("cbm_list_nodes"):
+            nnodes = cbm.get_all_nodes_by_class(label=ABCPropertyGraph.CLASS_NetworkNode)
         slivers_by_site = defaultdict(list)
         p4s_by_site = defaultdict(list)
         for n in nnodes:
             # build deep slivers for each advertised server, aggregate by site
-            node_sliver = cbm.build_deep_node_sliver(node_id=n)
+            with PhaseTimer.phase("cbm_deep_node_sliver"):
+                node_sliver = cbm.build_deep_node_sliver(node_id=n)
             slivers_by_site[node_sliver.site].append(node_sliver)
             if node_sliver.get_type() == NodeType.Switch and "p4" in node_sliver.get_name():
                 p4s_by_site[node_sliver.site].append(node_sliver)
@@ -761,11 +767,13 @@ class AggregatedBQMPlugin:
             db = None
 
         # One-pass aggregation of servers and their components, grouped by site
-        nnodes = cbm.get_all_nodes_by_class(label=ABCPropertyGraph.CLASS_NetworkNode)
+        with PhaseTimer.phase("cbm_list_nodes"):
+            nnodes = cbm.get_all_nodes_by_class(label=ABCPropertyGraph.CLASS_NetworkNode)
         slivers_by_site = defaultdict(list)
         p4s_by_site = defaultdict(list)
         for n in nnodes:
-            node_sliver = cbm.build_deep_node_sliver(node_id=n)
+            with PhaseTimer.phase("cbm_deep_node_sliver"):
+                node_sliver = cbm.build_deep_node_sliver(node_id=n)
             slivers_by_site[node_sliver.site].append(node_sliver)
             if node_sliver.get_type() == NodeType.Switch and "p4" in node_sliver.get_name():
                 p4s_by_site[node_sliver.site].append(node_sliver)
