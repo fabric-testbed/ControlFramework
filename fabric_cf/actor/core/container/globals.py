@@ -60,6 +60,9 @@ logging.trace = lambda msg, *args, **kwargs: logging.log(logging.TRACE, msg, *ar
 class Globals:
     config_file = Constants.CONFIGURATION_FILE
     RPC_TIMEOUT = 0
+    # Loggers of modules which log through a logger of their own, written to the actor log as well
+    LOGGERS_IN_ACTOR_LOG = ["fabric_cf.actor.security.restricted_unpickler",
+                            "fabric_mb.message_bus.restricted_unpickler"]
 
     def __init__(self):
         self.config = None
@@ -99,8 +102,12 @@ class Globals:
         log_size = int(log_config.get(Constants.PROPERTY_CONF_LOG_SIZE, 5000000))
         logger = log_config.get(Constants.PROPERTY_CONF_LOGGER, "actor")
 
-        return LogHelper.make_logger(log_dir=log_dir, log_file=log_file, log_level=log_level, log_retain=log_retain,
-                                     log_size=log_size, logger=logger)
+        log = LogHelper.make_logger(log_dir=log_dir, log_file=log_file, log_level=log_level, log_retain=log_retain,
+                                    log_size=log_size, logger=logger)
+        # Warnings of the modules which log through their own logger, such as the restricted
+        # unpicklers' audit of unlisted pickle globals, go to the actor log as well
+        LogHelper.share_handlers(log=log, names=self.LOGGERS_IN_ACTOR_LOG)
+        return log
 
     @staticmethod
     def delete_super_block():
