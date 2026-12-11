@@ -926,7 +926,8 @@ class OrchestratorHandler:
                 raise OrchestratorException(f"Slice# {slice_obj} does not have graph id")
 
             if not SliceState.is_modified(state=slice_state):
-                slice_topology = FimHelper.get_graph(graph_id=slice_obj.get_graph_id())
+                # An ExperimentTopology, like the pruned one below; a plain property graph has no serialize()
+                slice_topology = FimHelper.get_experiment_topology(graph_id=slice_obj.get_graph_id())
             # Prune the slice topology only if slice was modified
             else:
                 slice_topology = FimHelper.prune_graph(graph_id=slice_obj.get_graph_id())
@@ -934,7 +935,7 @@ class OrchestratorHandler:
                 controller.accept_update_slice(slice_id=ID(uid=slice_id))
 
             slice_model_str = slice_topology.serialize()
-            return ResponseBuilder.get_slice_summary(slice_list=slice_list, slice_model=slice_model_str)[0]
+            return ResponseBuilder.get_slice_summary(slice_list=[slice_obj], slice_model=slice_model_str)[0]
         except Exception as e:
             self.logger.error(traceback.format_exc())
             self.logger.error(f"Exception occurred processing modify_accept e: {e}")
