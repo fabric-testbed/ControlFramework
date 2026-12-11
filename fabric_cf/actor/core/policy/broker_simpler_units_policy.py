@@ -1870,6 +1870,11 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                                                                          node_id_to_reservations=node_id_to_reservations,
                                                                          term=alloc_term,
                                                                          operation=operation)
+                if delegation_id is not None and sliver is not None and sliver is not res_sliver:
+                    # First fit allocates on a copy of the requested sliver. The reservation takes
+                    # its graph node from the sliver of this resource set, and the database takes
+                    # the node and the components in use from it, so it has to carry the allocation.
+                    rset.set_sliver(sliver=sliver)
 
             elif isinstance(res_sliver, NetworkServiceSliver):
                 delegation_id, sliver, error_msg = self.__allocate_services(rid=reservation.get_reservation_id(),
