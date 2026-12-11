@@ -395,6 +395,10 @@ class Container(ABCActorContainer):
         self.register_recovered_actor(actor=actor)
         self.logger.debug(f"Starting recovery from database for actor {actor_name}")
         actor.recover()
+        # Not before: an actor which has not recovered refuses what it is sent, and the messages
+        # would be consumed and lost. They wait in Kafka until now.
+        self.logger.debug(f"Starting to consume messages for actor {actor_name}")
+        actor.start_consuming()
         self.register(tickable=actor)
 
         self.logger.info(f"Actor {actor_name} recovered successfully")
@@ -413,14 +417,18 @@ class Container(ABCActorContainer):
         """
         self.ticker.remove_tickable(tickable=tickable)
 
-    def start_actor(self):
+    def start_actor(self, *, consume: bool = True):
+        """
+        Start the actor
+        @param consume also start consuming messages from Kafka; False for an actor about to recover
+        """
         self.logger.debug("Starting the Actor")
         from fabric_cf.actor.core.container.globals import GlobalsSingleton
         producer = GlobalsSingleton.get().get_kafka_producer_with_poller(actor=self.actor)
         from fabric_cf.actor.core.kernel.rpc_manager_singleton import RPCManagerSingleton
         RPCManagerSingleton.get().set_producer(producer=producer)
         RPCManagerSingleton.get().start()
-        self.actor.start()
+        self.actor.start(consume=consume)
         self.logger.debug(f"Actor {self.actor.get_name()} started")
 
     def register_actor(self, *, actor: ABCActorMixin):
@@ -528,7 +536,9 @@ class Container(ABCActorContainer):
         self.register_common(actor=actor)
         self.management_object_manager.load_actor_manager_objects(actor_name=actor.get_name())
         self.actor = actor
-        self.start_actor()
+        # Recovery sends messages, so the producer and the event processors are started now.
+        # Consuming starts in recover_actor(), once the actor has recovered.
+        self.start_actor(consume=False)
 
     def stop(self):
         if self.ticker is not None:

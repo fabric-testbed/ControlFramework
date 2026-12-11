@@ -145,12 +145,12 @@ class Controller(ActorMixin, ABCController):
         super(Controller, self).set_logger(logger=logger)
         self.asm_update_thread.set_logger(logger=logger)
 
-    def start(self):
+    def start(self, *, consume: bool = True):
         self.pluggable_registry.register_pluggable(t=PluggableType.Broker, p=AggregatedBQMPlugin, actor=self,
                                                    logger=self.logger)
         self.asm_update_thread.set_logger(logger=self.logger)
         self.asm_update_thread.start()
-        super(Controller, self).start()
+        super(Controller, self).start(consume=consume)
 
     def actor_added(self, *, config: ActorConfig):
         super().actor_added(config=config)
