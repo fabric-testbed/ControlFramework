@@ -23,7 +23,9 @@
 #
 # Author: Komal Thareja (kthare10@renci.org)
 ansible:
-  ansible_python_interpreter: /usr/bin/python3.6
+  # Python Ansible runs modules with on the head node and workers. ansible-core 2.17+ does not run
+  # modules with Python 3.6 or older; this Python needs libvirt and lxml on the workers.
+  ansible_python_interpreter: /usr/local/bin/python3.9
 runtime:
   network_name_prefix: dataplane
 playbooks:
