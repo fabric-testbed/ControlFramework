@@ -46,6 +46,7 @@ from fabric_cf.actor.core.kernel.slice import SliceTypes
 from fabric_cf.actor.core.plugins.handlers.configuration_mapping import ConfigurationMapping
 from fabric_cf.actor.core.container.maintenance import Site
 from fabric_cf.actor.core.util.id import ID
+from fabric_cf.actor.core.util.phase_timer import PhaseTimer
 from fabric_cf.actor.db.psql_database import PsqlDatabase
 
 
@@ -662,12 +663,16 @@ class ActorDatabase(ABCDatabase):
             #self.lock.acquire()
             sid = str(slice_id) if slice_id is not None else None
             res_id = str(rid) if rid is not None else None
-            res_dict_list = self.db.get_reservations(slice_id=sid, graph_node_id=graph_node_id, host=host, ip_subnet=ip_subnet,
-                                                     project_id=project_id, email=email, oidc_sub=oidc_sub, rid=res_id,
-                                                     states=states, site=site, rsv_type=rsv_type, start=start, end=end)
+            with PhaseTimer.phase("reservations_db_read"):
+                res_dict_list = self.db.get_reservations(slice_id=sid, graph_node_id=graph_node_id, host=host,
+                                                         ip_subnet=ip_subnet, project_id=project_id, email=email,
+                                                         oidc_sub=oidc_sub, rid=res_id, states=states, site=site,
+                                                         rsv_type=rsv_type, start=start, end=end)
             if self.lock.locked():
                self.lock.release()
-            result = self._load_reservations_from_db(res_dict_list=res_dict_list)
+            with PhaseTimer.phase("reservations_unpickle"):
+                result = self._load_reservations_from_db(res_dict_list=res_dict_list)
+            PhaseTimer.add_items("reservations_unpickle", len(res_dict_list) if res_dict_list else 0)
         except Exception as e:
             self.logger.error(e)
         finally:
