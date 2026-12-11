@@ -454,6 +454,7 @@ class FimHelper:
             "cast_topology": 0.0,
             "lookup_node": 0.0,
             "update_node_props": 0.0,
+            "diff_components": 0.0,
             "update_components": 0.0,
             "update_interfaces": 0.0,
         }
@@ -523,21 +524,22 @@ class FimHelper:
 
                 # Components + interfaces
                 if sliver.attached_components_info is not None:
-                    # compute component diffs (removed vs present)
-                    graph_sliver = asm_graph.build_deep_node_sliver(node_id=sliver.node_id)
-                    diff = graph_sliver.diff(other_sliver=sliver)
-
+                    # Components in the graph that the sliver no longer has were removed. Compare by name:
+                    # node_obj.components reads the same graph, so building a deep sliver of the node to
+                    # diff it gives the same set at a much higher cost.
+                    t_a = perf_counter()
                     topo_component_dict = node_obj.components
+                    removed = set(topo_component_dict) - set(sliver.attached_components_info.devices)
+                    steps["diff_components"] += perf_counter() - t_a
 
                     # mark removed components as failed
-                    if diff is not None and getattr(diff, "removed", None):
-                        for cname in diff.removed.components:
-                            ri = ReservationInfo()
-                            ri.reservation_id = reservation_id
-                            ri.reservation_state = ReservationStates.Failed.name
-                            t_a = perf_counter()
-                            topo_component_dict[cname].set_properties(reservation_info=ri)
-                            steps["update_components"] += perf_counter() - t_a
+                    for cname in removed:
+                        ri = ReservationInfo()
+                        ri.reservation_id = reservation_id
+                        ri.reservation_state = ReservationStates.Failed.name
+                        t_a = perf_counter()
+                        topo_component_dict[cname].set_properties(reservation_info=ri)
+                        steps["update_components"] += perf_counter() - t_a
 
                     # upsert/refresh components and their interfaces
                     for component in sliver.attached_components_info.devices.values():
