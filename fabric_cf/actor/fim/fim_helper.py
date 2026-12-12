@@ -47,7 +47,7 @@ from typing import Tuple, List, Union
 
 
 from fabric_cf.actor.fim.plugins.broker.aggregate_bqm_plugin import AggregatedBQMPlugin
-from fim.graph.abc_property_graph import ABCPropertyGraph, ABCGraphImporter
+from fim.graph.abc_property_graph import ABCPropertyGraph, ABCGraphImporter, PropertyGraphQueryException
 from fim.graph.neo4j_property_graph import Neo4jGraphImporter, Neo4jPropertyGraph
 from fim.graph.networkx_property_graph import NetworkXGraphImporter
 from fim.graph.resources.abc_arm import ABCARMPropertyGraph
@@ -440,6 +440,26 @@ class FimHelper:
     '''
 
     @staticmethod
+    def _is_node_missing(e: PropertyGraphQueryException, *, node_id: str) -> bool:
+        """
+        True only for FIM's "Unable to find node" for this node id (raised by get_node_properties when the
+        node is not in the graph); other query errors, including ones about other nodes, are real failures.
+        """
+        return getattr(e, "node_id", None) == node_id and "[Unable to find node]" in str(e)
+
+    @staticmethod
+    def _log_node_not_in_graph(*, logger, kind: str, name: str, node_id: str, reservation_id: str,
+                               graph_id: str):
+        """
+        A sliver whose node is no longer in the slice graph has nothing to update. This is expected when
+        a modify removed the node or service: the slice graph is replaced right away, and the updates of
+        the removed reservation's close arrive afterwards.
+        """
+        logger.info("ASM update_node SKIPPED kind=%s name=%s node_id=%s reservation_id=%s graph_id=%s: "
+                    "not in the slice graph (e.g. removed by a modify)", kind, name, node_id, reservation_id,
+                    graph_id)
+
+    @staticmethod
     def update_node(*, sliver: BaseSliver, reservation_id: str, state: str, error_message: str,
                     graph_id: str = None, asm_graph: ABCASMPropertyGraph = None):
         """
@@ -498,7 +518,11 @@ class FimHelper:
                 node_obj = None
                 node_id_used = getattr(sliver, "node_id", None)
                 if node_id_used:
-                    node_obj = neo4j_topo._get_node_by_id(node_id=sliver.node_id)
+                    try:
+                        node_obj = neo4j_topo._get_node_by_id(node_id=sliver.node_id)
+                    except PropertyGraphQueryException as e:
+                        if not FimHelper._is_node_missing(e, node_id=sliver.node_id):
+                            raise
                 else:
                     logger.warning("node_id missing on sliver '%s'; falling back to name lookup", node_name)
                     node_obj = neo4j_topo._get_node_by_name(name=node_name)
@@ -506,7 +530,9 @@ class FimHelper:
                 steps["lookup_node"] += perf_counter() - t_a
 
                 if node_obj is None:
-                    logger.error("Node %s not found", node_name)
+                    FimHelper._log_node_not_in_graph(logger=logger, kind=kind, name=node_name,
+                                                     node_id=node_id_used, reservation_id=reservation_id,
+                                                     graph_id=graph_id)
                     return
 
                 # Update top-level node props
@@ -590,7 +616,11 @@ class FimHelper:
                 node_obj = None
                 node_id_used = getattr(sliver, "node_id", None)
                 if node_id_used:
-                    node_obj = neo4j_topo._get_ns_by_id(node_id=sliver.node_id)
+                    try:
+                        node_obj = neo4j_topo._get_ns_by_id(node_id=sliver.node_id)
+                    except PropertyGraphQueryException as e:
+                        if not FimHelper._is_node_missing(e, node_id=sliver.node_id):
+                            raise
                 else:
                     logger.warning("ns.node_id missing on sliver '%s'; falling back to name lookup", node_name)
                     node_obj = neo4j_topo._get_ns_by_name(name=node_name)
@@ -598,7 +628,9 @@ class FimHelper:
                 steps["lookup_node"] += perf_counter() - t_a
 
                 if node_obj is None:
-                    logger.warning("node %s not found in neo4j topology", node_name)
+                    FimHelper._log_node_not_in_graph(logger=logger, kind=kind, name=node_name,
+                                                     node_id=node_id_used, reservation_id=reservation_id,
+                                                     graph_id=graph_id)
                     return
 
                 # Update NS props
