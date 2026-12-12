@@ -30,6 +30,7 @@ import json
 import random
 import threading
 import traceback
+from time import perf_counter
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Tuple, List, Any, Dict
@@ -63,6 +64,7 @@ from fabric_cf.actor.core.time.actor_clock import ActorClock
 from fabric_cf.actor.core.time.term import Term
 from fabric_cf.actor.core.util.bids import Bids
 from fabric_cf.actor.core.util.id import ID
+from fabric_cf.actor.core.util.phase_timer import PhaseTimer
 from fabric_cf.actor.core.util.reflection_utils import ReflectionUtils
 from fabric_cf.actor.core.util.reservation_set import ReservationSet
 from fabric_cf.actor.core.policy.inventory import Inventory
@@ -2284,6 +2286,29 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
     def query(self, *, p: dict) -> dict:
         """
+        Handle a broker query request; see __query. Logs one INFO line per query with the time it took
+        and where the time went, as it runs on the actor's message thread and holds up every other
+        message to this broker while it runs.
+        """
+        begin = perf_counter()
+        result = None
+        with PhaseTimer.collect() as timings:
+            try:
+                result = self.__query(p=p)
+                return result
+            finally:
+                size = len(result.get(Constants.BROKER_QUERY_MODEL) or "") if result else 0
+                status = result.get(Constants.QUERY_RESPONSE_STATUS) if result else "Exception"
+                self.logger.info(f"Query action={p.get(Constants.QUERY_ACTION)} "
+                                 f"level={p.get(Constants.QUERY_DETAIL_LEVEL)} "
+                                 f"format={p.get(Constants.BROKER_QUERY_MODEL_FORMAT)} "
+                                 f"start={p.get(Constants.START)} end={p.get(Constants.END)} "
+                                 f"includes={p.get(Constants.INCLUDES)} excludes={p.get(Constants.EXCLUDES)} "
+                                 f"status={status} bytes={size} elapsed={perf_counter() - begin:.3f}s "
+                                 f"phases: {PhaseTimer.format(timings)}")
+
+    def __query(self, *, p: dict) -> dict:
+        """
         Handle a broker query request and return a serialized Broker Query Model (BQM).
 
         Currently supports:
@@ -2336,7 +2361,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                         cbm=self.query_cbm, query_level=query_level,
                         start=start, end=end, includes=includes, excludes=excludes
                     )
-                    result[Constants.BROKER_QUERY_MODEL] = json.dumps(summary)
+                    with PhaseTimer.phase("serialize"):
+                        result[Constants.BROKER_QUERY_MODEL] = json.dumps(summary)
                     result[Constants.QUERY_RESPONSE_STATUS] = "True"
                 else:
                     result[Constants.BROKER_QUERY_MODEL] = ""
@@ -2362,7 +2388,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                                                excludes=excludes)
                 graph_string = None
                 if graph is not None:
-                    graph_string = graph.serialize_graph(format=bqm_format)
+                    with PhaseTimer.phase("serialize"):
+                        graph_string = graph.serialize_graph(format=bqm_format)
                 if graph_string is not None:
                     result[Constants.BROKER_QUERY_MODEL] = graph_string
                     result[Constants.QUERY_RESPONSE_STATUS] = "True"
