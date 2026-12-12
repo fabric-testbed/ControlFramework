@@ -81,6 +81,15 @@ class PhaseTimer:
             entry[1] += 1
 
     @staticmethod
+    def start(name: str) -> "_Stopwatch":
+        """
+        Start timing a phase that spans a long stretch of code; call stop() on the result to end it.
+        Unlike phase(), nothing is recorded if an exception skips the stop() call.
+        @param name phase name
+        """
+        return _Stopwatch(name=name, timings=getattr(_local, "timings", None))
+
+    @staticmethod
     def timed(name: str):
         """
         Decorator: time every call of the function as the phase name
@@ -117,3 +126,18 @@ class PhaseTimer:
                 part += f"/{items}"
             parts.append(part)
         return " ".join(parts)
+
+
+class _Stopwatch:
+    def __init__(self, *, name: str, timings):
+        self.name = name
+        self.timings = timings
+        self.begin = perf_counter() if timings is not None else None
+
+    def stop(self):
+        if self.timings is None or self.begin is None:
+            return
+        entry = self.timings.setdefault(self.name, [0.0, 0, 0])
+        entry[0] += perf_counter() - self.begin
+        entry[1] += 1
+        self.begin = None
