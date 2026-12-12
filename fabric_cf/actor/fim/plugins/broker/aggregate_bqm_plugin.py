@@ -274,7 +274,11 @@ class AggregatedBQMPlugin:
             abqm = NetworkXAggregateBQM(graph_id=str(uuid.uuid4()),
                                         importer=NetworkXGraphImporter(logger=self.logger),
                                         logger=self.logger)
+        # Time additions to the aggregated graph (each one searches the graph first); only this instance
+        abqm.add_node = PhaseTimer.timed("abqm_add_node")(abqm.add_node)
+        abqm.add_link = PhaseTimer.timed("abqm_add_link")(abqm.add_link)
 
+        sites_timer = PhaseTimer.start("bqm_sites")
         site_to_composite_node_id = dict()
         site_to_ns_node_id = dict()
         facilities_by_site = defaultdict(list)
@@ -298,7 +302,8 @@ class AggregatedBQMPlugin:
             site_comps_by_type = defaultdict(dict)
             # occupied component capacities organized by [type][model] into lists (by server)
             site_allocated_comps_caps_by_type = defaultdict(dict)
-            site_sliver.maintenance_info = self.__site_maintenance_info(site_name=s)
+            with PhaseTimer.phase("site_maintenance_info"):
+                site_sliver.maintenance_info = self.__site_maintenance_info(site_name=s)
 
             loc = None
             ptp = False
@@ -521,8 +526,12 @@ class AggregatedBQMPlugin:
                         abqm.add_link(node_a=site_sliver.node_id, rel=ABCPropertyGraph.REL_HAS,
                                       node_b=comp_node_id)
 
+        sites_timer.stop()
+
         # get all intersite links - add them to the aggregated BQM graph
-        intersite_links = cbm.get_intersite_links()
+        links_timer = PhaseTimer.start("bqm_intersite_links")
+        with PhaseTimer.phase("cbm_queries"):
+            intersite_links = cbm.get_intersite_links()
         for l in intersite_links:
             source_switch = l[0]
             sink_switch = l[2]
@@ -536,9 +545,10 @@ class AggregatedBQMPlugin:
                 continue
             if excludes and (source_site in excludes or sink_site not in excludes):
                 continue
-            _, cbm_source_cp_props = cbm.get_node_properties(node_id=source_cp)
-            _, cbm_sink_cp_props = cbm.get_node_properties(node_id=sink_cp)
-            _, cbm_link_props = cbm.get_node_properties(node_id=link)
+            with PhaseTimer.phase("cbm_queries"):
+                _, cbm_source_cp_props = cbm.get_node_properties(node_id=source_cp)
+                _, cbm_sink_cp_props = cbm.get_node_properties(node_id=sink_cp)
+                _, cbm_link_props = cbm.get_node_properties(node_id=link)
             # add connection point, link, connection point between two NetworkServices
             assert(site_to_ns_node_id.get(source_site) is not None and
                    site_to_ns_node_id.get(sink_site) is not None)
@@ -597,13 +607,17 @@ class AggregatedBQMPlugin:
             abqm.add_link(node_a=sink_cp_id, rel=ABCPropertyGraph.REL_CONNECTS,
                           node_b=site_to_ns_node_id[sink_site])
 
+        links_timer.stop()
+
         # link facilities to their sites
+        facilities_timer = PhaseTimer.start("bqm_facilities")
         for s, lf in facilities_by_site.items():
             # multiple facilities per site possible
             for fac_sliver in lf:
-                ns_list = cbm.get_first_neighbor(node_id=fac_sliver.node_id,
-                                                 rel=ABCPropertyGraph.REL_HAS,
-                                                 node_label=ABCPropertyGraph.CLASS_NetworkService)
+                with PhaseTimer.phase("cbm_queries"):
+                    ns_list = cbm.get_first_neighbor(node_id=fac_sliver.node_id,
+                                                     rel=ABCPropertyGraph.REL_HAS,
+                                                     node_label=ABCPropertyGraph.CLASS_NetworkService)
 
                 if not ns_list or not len(ns_list):
                     if self.logger:
@@ -614,7 +628,8 @@ class AggregatedBQMPlugin:
                               f'facility {fac_sliver.resource_name}, continuing')
                     continue
 
-                _, fac_props = cbm.get_node_properties(node_id=fac_sliver.node_id)
+                with PhaseTimer.phase("cbm_queries"):
+                    _, fac_props = cbm.get_node_properties(node_id=fac_sliver.node_id)
                 new_fac_props = {ABCPropertyGraph.PROP_NAME: fac_props[ABCPropertyGraph.PROP_NAME],
                                  ABCPropertyGraph.PROP_TYPE: fac_props[ABCPropertyGraph.PROP_TYPE],
                                  ABCPropertyGraph.PROP_SITE: s
@@ -623,7 +638,8 @@ class AggregatedBQMPlugin:
                               props=new_fac_props)
 
                 fac_ns_node_id = ns_list[0]
-                _, fac_ns_props = cbm.get_node_properties(node_id=fac_ns_node_id)
+                with PhaseTimer.phase("cbm_queries"):
+                    _, fac_ns_props = cbm.get_node_properties(node_id=fac_ns_node_id)
 
                 # filter down only the needed properties then recreate the structure of facility in ABQM
                 new_ns_props = {ABCPropertyGraph.PROP_NAME: fac_ns_props[ABCPropertyGraph.PROP_NAME],
@@ -635,7 +651,8 @@ class AggregatedBQMPlugin:
 
                 abqm.add_link(node_a=fac_sliver.node_id, rel=ABCPropertyGraph.REL_HAS, node_b=fac_ns_node_id)
 
-                fac_ns_cp_list = cbm.get_all_ns_or_link_connection_points(link_id=ns_list[0])
+                with PhaseTimer.phase("cbm_queries"):
+                    fac_ns_cp_list = cbm.get_all_ns_or_link_connection_points(link_id=ns_list[0])
                 if not fac_ns_cp_list:
                     if self.logger:
                         self.logger.warning(f'Unable to trace facility ConnectionPoint for '
@@ -646,7 +663,8 @@ class AggregatedBQMPlugin:
                     continue
 
                 for fac_cp_node_id in fac_ns_cp_list:
-                    _, fac_cp_props = cbm.get_node_properties(node_id=fac_cp_node_id)
+                    with PhaseTimer.phase("cbm_queries"):
+                        _, fac_cp_props = cbm.get_node_properties(node_id=fac_cp_node_id)
 
                     new_cp_props = {ABCPropertyGraph.PROP_NAME: fac_cp_props[ABCPropertyGraph.PROP_NAME],
                                     ABCPropertyGraph.PROP_TYPE: fac_cp_props[ABCPropertyGraph.PROP_TYPE],
@@ -670,11 +688,11 @@ class AggregatedBQMPlugin:
                     abqm.add_link(node_a=fac_ns_node_id, rel=ABCPropertyGraph.REL_CONNECTS, node_b=fac_cp_node_id)
 
                     # trace the link to a switch port/ConnectionPoint and replicate them for simplicity
-                    fac_cp_nbs = cbm.get_first_and_second_neighbor(node_id=fac_cp_node_id,
-                                                                   rel1=ABCPropertyGraph.REL_CONNECTS,
-                                                                   node1_label=ABCPropertyGraph.CLASS_Link,
-                                                                   rel2=ABCPropertyGraph.REL_CONNECTS,
-                                                                   node2_label=ABCPropertyGraph.CLASS_ConnectionPoint)
+                    with PhaseTimer.phase("cbm_queries"):
+                        fac_cp_nbs = cbm.get_first_and_second_neighbor(
+                            node_id=fac_cp_node_id, rel1=ABCPropertyGraph.REL_CONNECTS,
+                            node1_label=ABCPropertyGraph.CLASS_Link, rel2=ABCPropertyGraph.REL_CONNECTS,
+                            node2_label=ABCPropertyGraph.CLASS_ConnectionPoint)
                     if len(fac_cp_nbs) == 0 or len(fac_cp_nbs) > 1:
                         if self.logger:
                             self.logger.warning(f'Unable to trace switch port from Facility port '
@@ -687,7 +705,8 @@ class AggregatedBQMPlugin:
                     fac_link_id = fac_cp_nbs[0][0]
                     fac_sp_id = fac_cp_nbs[0][1]
 
-                    _, fac_link_props = cbm.get_node_properties(node_id=fac_link_id)
+                    with PhaseTimer.phase("cbm_queries"):
+                        _, fac_link_props = cbm.get_node_properties(node_id=fac_link_id)
                     # selectively replicate link properties
                     new_link_props = {ABCPropertyGraph.PROP_NAME: fac_link_props[ABCPropertyGraph.PROP_NAME],
                                       ABCPropertyGraph.PROP_TYPE: fac_link_props[ABCPropertyGraph.PROP_TYPE],
@@ -719,7 +738,8 @@ class AggregatedBQMPlugin:
                         new_sp_props = abqm.get_node_properties(node_id=fac_sp_id)
                     except PropertyGraphQueryException:
                         # if the node doesn't exist we need to create it (it could have been created in the first pass)
-                        _, fac_sp_props = cbm.get_node_properties(node_id=fac_sp_id)
+                        with PhaseTimer.phase("cbm_queries"):
+                            _, fac_sp_props = cbm.get_node_properties(node_id=fac_sp_id)
                         new_sp_props = {ABCPropertyGraph.PROP_NAME: fac_sp_props[ABCPropertyGraph.PROP_NAME],
                                         ABCPropertyGraph.PROP_TYPE: fac_sp_props[ABCPropertyGraph.PROP_TYPE],
                                         ABCPropertyGraph.PROP_CAPACITIES: fac_sp_props.get(
@@ -734,6 +754,7 @@ class AggregatedBQMPlugin:
                     abqm.add_link(node_a=fac_cp_node_id, rel=ABCPropertyGraph.REL_CONNECTS, node_b=fac_link_id)
                     abqm.add_link(node_a=fac_link_id, rel=ABCPropertyGraph.REL_CONNECTS, node_b=fac_sp_id)
                     abqm.add_link(node_a=fac_sp_id, rel=ABCPropertyGraph.REL_CONNECTS, node_b=site_to_ns_node_id[s])
+        facilities_timer.stop()
 
         return abqm
 
