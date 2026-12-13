@@ -29,7 +29,7 @@ dependencies = [
     "fabric_fss_utils==1.8.0",
     "fabric-message-bus==2.0.1",
     "fabric-fim==2.0.1",
-    "fabrictestbed==2.0.11",
+    "fabrictestbed==2.0.12",
     "ansible==13.6.0"
     ]
 
