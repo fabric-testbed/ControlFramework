@@ -148,6 +148,24 @@ class AggregatedBQMPlugin:
             return Capacities(bw=bw_used).to_json()
 
     @staticmethod
+    def build_node_slivers(*, cbm: ABCCBMPropertyGraph) -> List[NodeSliver]:
+        """
+        Build the deep sliver of every network node in the CBM: servers, switches and facilities with
+        their components and interfaces.
+
+        The result depends only on the CBM, which changes only when a delegation is merged or unmerged,
+        not on reservations or maintenance, so the broker builds it once and hands it to
+        plug_produce_bqm() and plug_produce_bqm_summary() as `node_slivers`. Both only read the slivers.
+        """
+        with PhaseTimer.phase("cbm_list_nodes"):
+            nnodes = cbm.get_all_nodes_by_class(label=ABCPropertyGraph.CLASS_NetworkNode)
+        node_slivers = []
+        for n in nnodes:
+            with PhaseTimer.phase("cbm_deep_node_sliver"):
+                node_slivers.append(cbm.build_deep_node_sliver(node_id=n))
+        return node_slivers
+
+    @staticmethod
     @PhaseTimer.timed("occupied_node_capacity")
     def occupied_node_capacity(*, db: ABCDatabase, node_id: str, start: Optional[datetime],
                                end: Optional[datetime]) -> Tuple[Capacities, Dict[ComponentType, Dict[str, Capacities]]]:
@@ -227,6 +245,8 @@ class AggregatedBQMPlugin:
                 excludes (str): Comma-separated list of site names to exclude.
                 start (datetime): Optional start time for querying capacity allocations.
                 end (datetime): Optional end time for querying capacity allocations.
+                node_slivers (List[NodeSliver]): Optional result of build_node_slivers() for this CBM;
+                    built here when not given.
 
         Returns:
             ABCBQMPropertyGraph: An aggregated NetworkX-based BQM graph reflecting the requested query level.
@@ -250,14 +270,13 @@ class AggregatedBQMPlugin:
         # do a one-pass aggregation of servers, their components and interfaces
         # and some flags (e.g. PTP availability)
         # this includes facilities
-        with PhaseTimer.phase("cbm_list_nodes"):
-            nnodes = cbm.get_all_nodes_by_class(label=ABCPropertyGraph.CLASS_NetworkNode)
+        node_slivers = kwargs.get('node_slivers')
+        if node_slivers is None:
+            node_slivers = self.build_node_slivers(cbm=cbm)
         slivers_by_site = defaultdict(list)
         p4s_by_site = defaultdict(list)
-        for n in nnodes:
-            # build deep slivers for each advertised server, aggregate by site
-            with PhaseTimer.phase("cbm_deep_node_sliver"):
-                node_sliver = cbm.build_deep_node_sliver(node_id=n)
+        # aggregate the deep slivers of each advertised server by site
+        for node_sliver in node_slivers:
             slivers_by_site[node_sliver.site].append(node_sliver)
             if node_sliver.get_type() == NodeType.Switch and "p4" in node_sliver.get_name():
                 p4s_by_site[node_sliver.site].append(node_sliver)
@@ -768,7 +787,7 @@ class AggregatedBQMPlugin:
 
         Parameters:
             cbm (ABCCBMPropertyGraph): Input graph containing raw broker data.
-            **kwargs: Same as plug_produce_bqm() — query_level, includes, excludes, start, end.
+            **kwargs: Same as plug_produce_bqm() — query_level, includes, excludes, start, end, node_slivers.
 
         Returns:
             dict with keys: sites, hosts, links, facility_ports
@@ -788,13 +807,12 @@ class AggregatedBQMPlugin:
             db = None
 
         # One-pass aggregation of servers and their components, grouped by site
-        with PhaseTimer.phase("cbm_list_nodes"):
-            nnodes = cbm.get_all_nodes_by_class(label=ABCPropertyGraph.CLASS_NetworkNode)
+        node_slivers = kwargs.get('node_slivers')
+        if node_slivers is None:
+            node_slivers = self.build_node_slivers(cbm=cbm)
         slivers_by_site = defaultdict(list)
         p4s_by_site = defaultdict(list)
-        for n in nnodes:
-            with PhaseTimer.phase("cbm_deep_node_sliver"):
-                node_sliver = cbm.build_deep_node_sliver(node_id=n)
+        for node_sliver in node_slivers:
             slivers_by_site[node_sliver.site].append(node_sliver)
             if node_sliver.get_type() == NodeType.Switch and "p4" in node_sliver.get_name():
                 p4s_by_site[node_sliver.site].append(node_sliver)
