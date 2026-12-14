@@ -51,20 +51,24 @@ class TokenValidator:
         self.credmgr_host = credmgr_host
         assert refresh_period is None or isinstance(refresh_period, datetime.timedelta)
         self.cache_period = refresh_period
-        self.trl = []
-        self.trl_fetched = None
+        # The revoke list CM returns is scoped to a project, so cache one per project.
+        # project_id -> (revoke list, time fetched)
+        self.trl = {}
         self.credmgr_proxy = CredmgrProxy(credmgr_host=credmgr_host)
         self.jwt_validator = jwt_validator
         self.logger = logging.getLogger()
 
-    def __fetch_token_revoke_list(self, *, project_id: str):
+    def __fetch_token_revoke_list(self, *, project_id: str) -> list:
         """
-        Fetch TRL from an endpoint and save it
-        @param token token
+        Return the revoke list for a project, fetching it from CM unless the cached copy is still fresh
+        @param project_id project the token is for
+        @return list of sha256 hex digests of revoked tokens
         """
-        if self.trl_fetched is not None:
-            if datetime.datetime.now() < self.trl_fetched + self.cache_period:
-                return
+        cached = self.trl.get(project_id)
+        if cached is not None and self.cache_period is not None:
+            trl, fetched = cached
+            if datetime.datetime.now() < fetched + self.cache_period:
+                return trl
 
         status, trl_or_exception = self.credmgr_proxy.token_revoke_list(project_id=project_id)
         if status != Status.OK:
@@ -77,9 +81,9 @@ class TokenValidator:
                     details = errors[0].get('details')
             raise Exception(f"Unable to fetch token revoke list: {trl_or_exception.status}:{trl_or_exception.reason}:{details}")
 
-        self.trl_fetched = datetime.datetime.now()
-        if trl_or_exception is not None:
-            self.trl = trl_or_exception
+        trl = trl_or_exception if trl_or_exception is not None else []
+        self.trl[project_id] = (trl, datetime.datetime.now())
+        return trl
 
     def validate_token(self, *, token, verify_exp=False) -> FabricToken:
         """
@@ -98,8 +102,8 @@ class TokenValidator:
 
             result = FabricToken(decoded_token=token_or_exception, token_hash=token_hash)
             project_id, tags, name = result.first_project
-            self.__fetch_token_revoke_list(project_id=project_id)
-            if token_hash in self.trl:
+            trl = self.__fetch_token_revoke_list(project_id=project_id)
+            if token_hash in trl:
                 raise TokenException(f"Unauthorized: Token: {token_hash} is revoked!")
         else:
             raise TokenException("JWT Token validator not initialized, skipping validation")
