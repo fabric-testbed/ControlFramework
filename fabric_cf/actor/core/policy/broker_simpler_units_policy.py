@@ -116,6 +116,7 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
         self.combined_broker_model = None
         self.combined_broker_model_graph_id = None
         self.abqm = None
+        self._node_sliver_lock = threading.Lock()
         self.query_cbm = None
 
         self.queue = FIFOQueue()
@@ -144,7 +145,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
         del state['delegations']
         del state['combined_broker_model']
         del state['abqm']
-        del state['query_cbm']
+        for k in ('_query_cbm', '_node_slivers', '_node_sliver_generation', '_node_sliver_lock'):
+            state.pop(k, None)
         del state['lock']
         del state['abqm_lock']
 
@@ -177,6 +179,7 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         self.delegations = {}
         self.combined_broker_model = None
+        self._node_sliver_lock = threading.Lock()
         self.query_cbm = None
         self.abqm = None
 
@@ -190,6 +193,58 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         self.queue = FIFOQueue()
         self.pluggable_registry = PluggableRegistry()
+
+    @property
+    def query_cbm(self):
+        """
+        CBM graph that answers queries; assigning it drops the cached node slivers built from the old one.
+        """
+        return self.__dict__.get('_query_cbm')
+
+    @query_cbm.setter
+    def query_cbm(self, value):
+        with self.__node_sliver_lock():
+            self._query_cbm = value
+            self.__drop_node_slivers()
+
+    def __node_sliver_lock(self) -> threading.Lock:
+        # setdefault: the lock exists even on a policy made without __init__ (e.g. in tests)
+        return self.__dict__.setdefault('_node_sliver_lock', threading.Lock())
+
+    def __drop_node_slivers(self):
+        """Caller holds the node sliver lock."""
+        self._node_slivers = None
+        self._node_sliver_generation = self.__dict__.get('_node_sliver_generation', 0) + 1
+
+    def invalidate_node_slivers(self):
+        """
+        Drop the cached node slivers, e.g. when the CBM graph changed under the current query_cbm.
+        """
+        with self.__node_sliver_lock():
+            self.__drop_node_slivers()
+
+    def query_node_slivers(self) -> List[NodeSliver] or None:
+        """
+        Deep slivers of every network node in the query CBM, for the BQM plugin.
+
+        Building them reads ~300 nodes from Neo4j and took ~8 s of every BQM query on production. They
+        depend only on the CBM, which changes only when a delegation is merged or unmerged, so they are
+        built once and reused until then. Capacity in use and maintenance are still read per query.
+        A build that a CBM change overtakes is returned but not kept.
+        """
+        with self.__node_sliver_lock():
+            cbm = self.query_cbm
+            node_slivers = self.__dict__.get('_node_slivers')
+            generation = self.__dict__.get('_node_sliver_generation', 0)
+        if cbm is None:
+            return None
+        if node_slivers is not None:
+            return node_slivers
+        node_slivers = AggregatedBQMPlugin.build_node_slivers(cbm=cbm)
+        with self.__node_sliver_lock():
+            if self.__dict__.get('_node_sliver_generation', 0) == generation:
+                self._node_slivers = node_slivers
+        return node_slivers
 
     def load_combined_broker_model(self):
         """
@@ -215,7 +270,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
         self.pluggable_registry.register_pluggable(t=PluggableType.Broker, p=AggregatedBQMPlugin, actor=self.actor,
                                                    logger=self.logger)
 
-        self.abqm = self.query_cbm.get_bqm(query_level=0, graph_id=str(uuid.uuid4()))
+        self.abqm = self.query_cbm.get_bqm(query_level=0, graph_id=str(uuid.uuid4()),
+                                           node_slivers=self.query_node_slivers())
 
         self.logger.debug(f"Registered AggregateBQMPlugin")
 
@@ -2198,6 +2254,9 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                 self.combined_broker_model.rollback(graph_id=snapshot_graph_id)
             raise e
         finally:
+            # query_cbm reads the same Neo4j graph; a rolled back change must not leave slivers built
+            # mid-change in the cache
+            self.invalidate_node_slivers()
             if reload_abqm:
                 self.reload_abqm()
 
@@ -2235,6 +2294,9 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                 self.combined_broker_model.rollback(graph_id=snapshot_graph_id)
             raise e
         finally:
+            # query_cbm reads the same Neo4j graph; a rolled back change must not leave slivers built
+            # mid-change in the cache
+            self.invalidate_node_slivers()
             if reload_abqm:
                 self.reload_abqm()
 
@@ -2249,7 +2311,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                 self.logger.debug(f"ABQM - old delete")
                 self.abqm.delete_graph()
                 self.logger.debug(f"ABQM - refresh")
-                self.abqm = self.query_cbm.get_bqm(query_level=0, graph_id=str(uuid.uuid4()))
+                self.abqm = self.query_cbm.get_bqm(query_level=0, graph_id=str(uuid.uuid4()),
+                                                   node_slivers=self.query_node_slivers())
             # delete the snapshot
             if snapshot_graph is not None:
                 snapshot_graph.delete_graph()
@@ -2335,7 +2398,8 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
                     plugin = AggregatedBQMPlugin(actor=self.actor, logger=self.logger)
                     summary = plugin.plug_produce_bqm_summary(
                         cbm=self.query_cbm, query_level=query_level,
-                        start=start, end=end, includes=includes, excludes=excludes
+                        start=start, end=end, includes=includes, excludes=excludes,
+                        node_slivers=self.query_node_slivers()
                     )
                     with PhaseTimer.phase("serialize"):
                         result[Constants.BROKER_QUERY_MODEL] = json.dumps(summary)
@@ -2360,8 +2424,10 @@ class BrokerSimplerUnitsPolicy(BrokerCalendarPolicy):
 
         try:
             if self.query_cbm is not None:
+                # Levels above 2 return the CBM itself and need no node slivers
+                node_slivers = self.query_node_slivers() if query_level is not None and query_level <= 2 else None
                 graph = self.query_cbm.get_bqm(query_level=query_level, start=start, end=end, includes=includes,
-                                               excludes=excludes)
+                                               excludes=excludes, node_slivers=node_slivers)
                 graph_string = None
                 if graph is not None:
                     with PhaseTimer.phase("serialize"):
