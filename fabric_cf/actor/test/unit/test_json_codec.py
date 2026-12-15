@@ -23,6 +23,7 @@ from fabric_cf.actor.core.time.actor_clock import ActorClock
 from fabric_cf.actor.core.time.term import Term
 from fabric_cf.actor.core.util.id import ID
 from fabric_cf.actor.core.util.json_codec import JsonCodec, JsonCodecException
+from fabric_cf.actor.core.util.notice import Notice
 from fabric_cf.actor.core.util.resource_type import ResourceType
 from fabric_cf.actor.test.unit.json_round_trip import round_trip, differences
 
@@ -195,11 +196,27 @@ class SafetyTest(unittest.TestCase):
         with self.assertRaises(JsonCodecException):
             JsonCodec.dumps(a)
 
-    def test_shared_object_is_read_back_as_copies(self):
+    def test_shared_object_is_read_back_shared(self):
         i = ID(uid="x")
-        a, b = JsonCodec.loads(JsonCodec.dumps([i, i]))
-        self.assertEqual(a, b)
-        self.assertIsNot(a, b)
+        s = vm_sliver()
+        doc = JsonCodec.dumps([i, s, i, s, ID(uid="x")])
+        a, b, c, d, e = JsonCodec.loads(doc)
+        self.assertIs(a, c)
+        self.assertIs(b, d)
+        self.assertIsNot(a, e)
+        self.assertEqual(2, doc.count('"$t":"ref"'))
+
+    def test_cycle_through_an_object_is_kept(self):
+        a = Notice()
+        b = Notice()
+        a.notice_string = [b]
+        b.notice_string = [a]
+        ra = JsonCodec.loads(JsonCodec.dumps(a))
+        self.assertIs(ra, ra.notice_string[0].notice_string[0])
+
+    def test_reference_to_unknown_object_is_refused(self):
+        with self.assertRaises(JsonCodecException):
+            JsonCodec.loads('{"$t": "ref", "$id": 7}')
 
     def test_newer_version_is_refused_older_needs_migration(self):
         doc = json.loads(JsonCodec.dumps(ID(uid="x")))
@@ -226,6 +243,12 @@ class SafetyTest(unittest.TestCase):
 
 
 class HarnessTest(unittest.TestCase):
+    def test_harness_reports_lost_sharing(self):
+        from fabric_cf.actor.test.unit.json_round_trip import sharing
+        s = vm_sliver()
+        self.assertIn("[1] -> [0]", sharing([s, s]))
+        self.assertNotIn("[1] -> [0]", sharing([s, vm_sliver()]))
+
     def test_harness_reports_a_dropped_field(self):
         u = unit()
         back = pickle.loads(pickle.dumps(u))

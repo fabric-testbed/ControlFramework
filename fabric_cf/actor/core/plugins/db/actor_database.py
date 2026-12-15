@@ -23,8 +23,6 @@
 #
 #
 # Author: Komal Thareja (kthare10@renci.org)
-import pickle
-from fabric_cf.actor.security.restricted_unpickler import restricted_loads
 import threading
 import time
 import traceback
@@ -49,6 +47,7 @@ from fabric_cf.actor.core.container.maintenance import Site
 from fabric_cf.actor.core.util.id import ID
 from fabric_cf.actor.core.util.phase_timer import PhaseTimer
 from fabric_cf.actor.db.psql_database import PsqlDatabase
+from fabric_cf.actor.core.util.json_codec import JsonCodec
 
 
 class ActorDatabase(ABCDatabase):
@@ -72,19 +71,30 @@ class ActorDatabase(ABCDatabase):
 
     def __getstate__(self):
         state = self.__dict__.copy()
-        del state['db']
-        del state['actor_type']
-        del state['actor_name']
-        del state['actor_id']
-        del state['initialized']
-        del state['logger']
-        del state['reset_state']
-        del state['actor']
-        del state['lock']
+        state.pop('db', None)
+        state.pop('actor_type', None)
+        state.pop('actor_name', None)
+        state.pop('actor_id', None)
+        state.pop('initialized', None)
+        state.pop('logger', None)
+        state.pop('reset_state', None)
+        state.pop('actor', None)
+        state.pop('lock', None)
+        # The connection settings come from the container's configuration, never from a stored actor
+        for k in ('user', 'password', 'database', 'db_host'):
+            state.pop(k, None)
         return state
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        if self.__dict__.get('password') is None:
+            # Stored without its connection settings: take them from this container's configuration
+            from fabric_cf.actor.core.container.globals import GlobalsSingleton
+            db_config = GlobalsSingleton.get().get_config().get_global_config().get_database()
+            self.user = db_config.get(Constants.PROPERTY_CONF_DB_USER)
+            self.password = db_config.get(Constants.PROPERTY_CONF_DB_PASSWORD)
+            self.database = db_config.get(Constants.PROPERTY_CONF_DB_NAME)
+            self.db_host = db_config.get(Constants.PROPERTY_CONF_DB_HOST)
         self.db = PsqlDatabase(user=self.user, password=self.password, database=self.database, db_host=self.db_host,
                                logger=None)
         self.actor_id = None
@@ -133,7 +143,7 @@ class ActorDatabase(ABCDatabase):
             slice_dict = self.db.get_slice_by_id(slc_id=slc_id)
             if slice_dict is not None:
                 pickled_slice = slice_dict.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                return restricted_loads(pickled_slice)
+                return JsonCodec.from_bytes(pickled_slice)
         except Exception as e:
             self.logger.error(e)
         return None
@@ -143,7 +153,7 @@ class ActorDatabase(ABCDatabase):
         if len(slices) > 0:
             raise DatabaseException("Slice # {} already exists".format(slice_object.get_slice_id()))
 
-        properties = pickle.dumps(slice_object)
+        properties = JsonCodec.to_bytes(slice_object)
         oidc_claim_sub = None
         email = None
         if slice_object.get_owner() is not None:
@@ -167,7 +177,7 @@ class ActorDatabase(ABCDatabase):
         if not slice_object.is_dirty():
             return
         slice_object.clear_dirty()
-        properties = pickle.dumps(slice_object)
+        properties = JsonCodec.to_bytes(slice_object)
         self.db.update_slice(slc_guid=str(slice_object.get_slice_id()),
                              slc_name=slice_object.get_name(),
                              slc_type=slice_object.get_slice_type().value,
@@ -198,7 +208,7 @@ class ActorDatabase(ABCDatabase):
             if slices is not None:
                 for s in slices:
                     pickled_slice = s.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                    slice_obj = restricted_loads(pickled_slice)
+                    slice_obj = JsonCodec.from_bytes(pickled_slice)
                     slice_obj.set_last_updated_time(s.get('last_updated_time'))
                     result.append(slice_obj)
         except Exception as e:
@@ -240,7 +250,7 @@ class ActorDatabase(ABCDatabase):
     def add_reservation(self, *, reservation: ABCReservationMixin):
         self.logger.debug("Adding reservation {} to slice {}".format(reservation.get_reservation_id(),
                                                                      reservation.get_slice()))
-        properties = pickle.dumps(reservation)
+        properties = JsonCodec.to_bytes(reservation)
         oidc_claim_sub = None
         email = None
         if reservation.get_slice() is not None and reservation.get_slice().get_owner() is not None:
@@ -410,7 +420,7 @@ class ActorDatabase(ABCDatabase):
 
         term = reservation.get_term()
         begin = time.time()
-        properties = pickle.dumps(reservation)
+        properties = JsonCodec.to_bytes(reservation)
         diff = int(time.time() - begin)
         if diff > 0:
             self.logger.info(f"PICKLE TIME: {diff}")
@@ -463,8 +473,8 @@ class ActorDatabase(ABCDatabase):
         """
         try:
             # Every reservation gets its own slice object, as when each was read with a query of its own
-            slice_obj = restricted_loads(pickled_slice) if pickled_slice is not None else None
-            result = restricted_loads(pickled_res)
+            slice_obj = JsonCodec.from_bytes(pickled_slice) if pickled_slice is not None else None
+            result = JsonCodec.from_bytes(pickled_res)
             result.restore(actor=self.actor, slice_obj=slice_obj)
 
             if isinstance(result, ABCControllerReservation):
@@ -507,7 +517,7 @@ class ActorDatabase(ABCDatabase):
         for poa_dict in poa_dict_list:
             # One POA which cannot be rebuilt must not cost the other reservations theirs
             try:
-                poa = restricted_loads(poa_dict.get(Constants.PROPERTY_PICKLE_PROPERTIES))
+                poa = JsonCodec.from_bytes(poa_dict.get(Constants.PROPERTY_PICKLE_PROPERTIES))
                 reservation = holders.get(str(poa.get_sliver_id()))
                 if reservation is None:
                     continue
@@ -662,12 +672,12 @@ class ActorDatabase(ABCDatabase):
 
     def add_broker(self, *, broker: ABCBrokerProxy):
         self.logger.debug("Adding broker {}({})".format(broker.get_name(), broker.get_guid()))
-        properties = pickle.dumps(broker)
+        properties = JsonCodec.to_bytes(broker)
         self.db.add_proxy(act_id=self.actor_id, prx_name=broker.get_name(), properties=properties)
 
     def update_broker(self, *, broker: ABCBrokerProxy):
         self.logger.debug("Updating broker {}({})".format(broker.get_name(), broker.get_guid()))
-        properties = pickle.dumps(broker)
+        properties = JsonCodec.to_bytes(broker)
         self.db.update_proxy(act_id=self.actor_id, prx_name=broker.get_name(), properties=properties)
 
     def remove_broker(self, *, broker: ABCBrokerProxy):
@@ -684,7 +694,7 @@ class ActorDatabase(ABCDatabase):
             if broker_dict_list is not None:
                 for b in broker_dict_list:
                     pickled_broker = b.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                    broker_obj = restricted_loads(pickled_broker)
+                    broker_obj = JsonCodec.from_bytes(pickled_broker)
                     result.append(broker_obj)
             return result
         except Exception as e:
@@ -695,7 +705,7 @@ class ActorDatabase(ABCDatabase):
     def add_delegation(self, *, delegation: ABCDelegation):
         self.logger.debug("Adding delegation {} to slice {}".format(delegation.get_delegation_id(),
                                                                     delegation.get_slice_id()))
-        properties = pickle.dumps(delegation)
+        properties = JsonCodec.to_bytes(delegation)
         self.db.add_delegation(slice_id=str(delegation.get_slice_id()),
                                dlg_graph_id=str(delegation.get_delegation_id()),
                                dlg_state=delegation.get_state().value,
@@ -712,7 +722,7 @@ class ActorDatabase(ABCDatabase):
         delegation.clear_dirty()
         self.logger.debug("Updating delegation {} in slice {}".format(delegation.get_delegation_id(),
                                                                       delegation.get_slice_id()))
-        properties = pickle.dumps(delegation)
+        properties = JsonCodec.to_bytes(delegation)
         self.db.update_delegation(dlg_graph_id=str(delegation.get_delegation_id()),
                                   dlg_state=delegation.get_state().value,
                                   properties=properties,
@@ -724,7 +734,7 @@ class ActorDatabase(ABCDatabase):
 
     def _load_delegation_from_pickled_instance(self, pickled_del: bytes, slc_id: int) -> ABCDelegation:
         slice_obj = self.get_slice_by_id(slc_id=slc_id)
-        delegation = restricted_loads(pickled_del)
+        delegation = JsonCodec.from_bytes(pickled_del)
         delegation.restore(actor=self.actor, slice_obj=slice_obj)
         return delegation
 
@@ -793,13 +803,13 @@ class ActorDatabase(ABCDatabase):
 
     def add_site(self, *, site: Site):
         self.logger.debug(f"Adding site {site.get_name()}")
-        properties = pickle.dumps(site)
+        properties = JsonCodec.to_bytes(site)
         self.db.add_site(site_name=site.get_name(), state=site.get_state().value, properties=properties)
         self.logger.debug(f"Site {site.get_name()} added")
 
     def update_site(self, *, site: Site):
         self.logger.debug(f"Updating site {site.get_name()}")
-        properties = pickle.dumps(site)
+        properties = JsonCodec.to_bytes(site)
         self.db.update_site(site_name=site.get_name(), state=site.get_state().value, properties=properties)
 
     def remove_site(self, *, site_name: str):
@@ -813,7 +823,7 @@ class ActorDatabase(ABCDatabase):
 
         for s in site_list:
             pickled_site = s.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-            site = restricted_loads(pickled_site)
+            site = JsonCodec.from_bytes(pickled_site)
             result.append(site)
 
         return result
@@ -839,7 +849,7 @@ class ActorDatabase(ABCDatabase):
 
     def add_config_mapping(self, key: str, config_mapping: ConfigurationMapping):
         try:
-            properties = pickle.dumps(config_mapping)
+            properties = JsonCodec.to_bytes(config_mapping)
             self.db.add_config_mapping(cfgm_type=key, act_id=self.actor_id, properties=properties)
         except Exception as e:
             self.logger.error(e)
@@ -857,7 +867,7 @@ class ActorDatabase(ABCDatabase):
         if cfg_map_list is not None:
             for c in cfg_map_list:
                 pickled_cfg_map = c.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                cfg_obj = restricted_loads(pickled_cfg_map)
+                cfg_obj = JsonCodec.from_bytes(pickled_cfg_map)
                 result.append(cfg_obj)
         return result
 
@@ -868,7 +878,7 @@ class ActorDatabase(ABCDatabase):
 
         for p in poa_dict_list:
             pickled_poa = p.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-            poa_obj = restricted_loads(pickled_poa)
+            poa_obj = JsonCodec.from_bytes(pickled_poa)
             sliver_id = poa_obj.get_sliver_id()
             if include_res_info:
                 reservations = self.get_reservations(rid=sliver_id)
@@ -900,7 +910,7 @@ class ActorDatabase(ABCDatabase):
         if len(poa_list) > 0:
             raise DatabaseException(f"POA # {poa.get_poa_id()} already exists")
 
-        properties = pickle.dumps(poa)
+        properties = JsonCodec.to_bytes(poa)
         email = None
         project_id = None
         slice_id = None
@@ -914,7 +924,7 @@ class ActorDatabase(ABCDatabase):
                         state=poa.get_state().value)
 
     def update_poa(self, *, poa: Poa):
-        properties = pickle.dumps(poa)
+        properties = JsonCodec.to_bytes(poa)
         self.db.update_poa(poa_guid=poa.poa_id, state=poa.get_state().value, properties=properties)
 
     def remove_poa(self, *, poa_id: str):

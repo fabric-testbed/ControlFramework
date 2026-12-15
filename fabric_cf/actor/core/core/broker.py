@@ -94,10 +94,13 @@ class Broker(ActorMixin, ABCBrokerMixin):
         del state['extending']
         del state['registry']
         del state['event_processors']
+        # Rebuilt when the actor starts consuming; nothing to keep
+        state.pop('rpc_consumer', None)
         return state
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        self.rpc_consumer = None
 
         self.recovered = False
         self.wrapper = None
