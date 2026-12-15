@@ -139,7 +139,16 @@ class JsonCodec:
     # ---------------------------------------------------------------- storage
     @classmethod
     def to_bytes(cls, obj: Any) -> bytes:
-        """Encode an object for a database properties column."""
+        """
+        Encode an object for a database properties column, in the format chosen by
+        FABRIC_SERIALIZATION_WRITE ("pickle" unless set to "json"), the same setting the message bus
+        uses. from_bytes reads both, so a release that reads JSON can be deployed everywhere while it
+        still writes pickle, and JSON switched on once every actor runs it.
+        """
+        from fabric_mb.message_bus.json_payload import write_format, WRITE_PICKLE
+        if write_format() == WRITE_PICKLE:
+            import pickle
+            return pickle.dumps(obj)
         return cls.dumps(obj).encode("utf-8")
 
     @classmethod

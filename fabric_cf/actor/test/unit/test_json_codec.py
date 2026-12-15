@@ -3,6 +3,7 @@ JsonCodec replaces pickle for the objects the actors persist and exchange. Every
 from JSON must equal the one pickle reads back, and decoding must only ever create listed types.
 """
 import json
+import os
 import pickle
 import unittest
 from datetime import datetime, timezone, timedelta, date
@@ -240,6 +241,28 @@ class SafetyTest(unittest.TestCase):
             self.assertEqual(ID(uid="x"), JsonCodec.decode(doc))
         finally:
             del ID.json_migrate
+
+
+class WriteFormatTest(unittest.TestCase):
+    ENV = "FABRIC_SERIALIZATION_WRITE"
+
+    def setUp(self):
+        saved = os.environ.get(self.ENV)
+        self.addCleanup(lambda: os.environ.pop(self.ENV, None) if saved is None
+                        else os.environ.__setitem__(self.ENV, saved))
+
+    def test_pickle_is_written_by_default(self):
+        os.environ.pop(self.ENV, None)
+        blob = JsonCodec.to_bytes(unit())
+        self.assertEqual(b"\x80", blob[:1])
+        self.assertEqual("vm1-id", JsonCodec.from_bytes(blob).get_sliver().node_id)
+
+    def test_json_is_written_when_set_and_both_are_read(self):
+        os.environ[self.ENV] = "json"
+        blob = JsonCodec.to_bytes(unit())
+        self.assertEqual("Unit", json.loads(blob)["$t"])
+        self.assertEqual("vm1-id", JsonCodec.from_bytes(blob).get_sliver().node_id)
+        self.assertEqual("vm1-id", JsonCodec.from_bytes(pickle.dumps(unit())).get_sliver().node_id)
 
 
 class HarnessTest(unittest.TestCase):
