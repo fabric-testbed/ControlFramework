@@ -23,8 +23,6 @@
 #
 #
 # Author: Komal Thareja (kthare10@renci.org)
-import pickle
-from fabric_cf.actor.security.restricted_unpickler import restricted_loads
 from typing import List
 
 from fabric_cf.actor.core.common.constants import Constants
@@ -32,16 +30,17 @@ from fabric_cf.actor.core.plugins.db.actor_database import ActorDatabase
 from fabric_cf.actor.core.plugins.db.client_database import ClientDatabase
 from fabric_cf.actor.core.util.client import Client
 from fabric_cf.actor.core.util.id import ID
+from fabric_cf.actor.core.util.json_codec import JsonCodec
 
 
 class ServerActorDatabase(ActorDatabase, ClientDatabase):
     def add_client(self, *, client: Client):
-        properties = pickle.dumps(client)
+        properties = JsonCodec.to_bytes(client)
         self.db.add_client(act_id=self.actor_id, clt_name=client.get_name(), clt_guid=str(client.get_guid()),
                            properties=properties)
 
     def update_client(self, *, client: Client):
-        properties = pickle.dumps(client)
+        properties = JsonCodec.to_bytes(client)
         self.db.update_client(act_id=self.actor_id, clt_name=client.get_name(), properties=properties)
 
     def remove_client(self, *, guid: ID):
@@ -53,7 +52,7 @@ class ServerActorDatabase(ActorDatabase, ClientDatabase):
             client_dict = self.db.get_client_by_guid(clt_guid=str(guid))
             if client_dict is not None:
                 pickled_client = client_dict.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                return restricted_loads(pickled_client)
+                return JsonCodec.from_bytes(pickled_client)
         except Exception as e:
             self.logger.error(e)
         return result
@@ -66,7 +65,7 @@ class ServerActorDatabase(ActorDatabase, ClientDatabase):
             if client_dict_list is not None:
                 for c in client_dict_list:
                     pickled_client = c.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                    client_obj = restricted_loads(pickled_client)
+                    client_obj = JsonCodec.from_bytes(pickled_client)
                     result.append(client_obj)
             return result
         except Exception as e:

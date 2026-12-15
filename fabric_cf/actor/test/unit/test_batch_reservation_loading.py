@@ -13,6 +13,7 @@ from unittest import mock
 from sqlalchemy import create_engine, event
 from sqlalchemy.pool import StaticPool
 
+from fabric_cf.actor.core.util.json_codec import JsonCodec
 from fabric_cf.actor.core.common.constants import Constants
 from fabric_cf.actor.core.kernel.poa import PoaStates
 from fabric_cf.actor.core.plugins.db.actor_database import ActorDatabase
@@ -140,10 +141,10 @@ class LoadReservationsTest(unittest.TestCase):
         self.db.get_slice_properties_by_ids.return_value = {}
         self.db.get_poas_by_sliver_ids.return_value = []
 
-        for target, value in ((f"{MODULE}.restricted_loads", pickle.loads),):
-            patcher = mock.patch(target, side_effect=value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        # The rows hold pickles of the test's stand-in classes, which are not listed for JSON
+        patcher = mock.patch.object(JsonCodec, "from_bytes", side_effect=pickle.loads)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = mock.patch.object(ActorDatabase, "_holds_poas",
                                     side_effect=lambda reservation: isinstance(reservation, PoaHolder))
         patcher.start()

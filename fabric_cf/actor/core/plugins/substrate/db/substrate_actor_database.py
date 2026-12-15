@@ -23,8 +23,6 @@
 #
 #
 # Author: Komal Thareja (kthare10@renci.org)
-import pickle
-from fabric_cf.actor.security.restricted_unpickler import restricted_loads
 import traceback
 
 from fabric_cf.actor.core.common.constants import Constants
@@ -33,6 +31,7 @@ from fabric_cf.actor.core.core.unit import Unit
 from fabric_cf.actor.core.plugins.db.server_actor_database import ServerActorDatabase
 from fabric_cf.actor.core.apis.abc_substrate_database import ABCSubstrateDatabase
 from fabric_cf.actor.core.util.id import ID
+from fabric_cf.actor.core.util.json_codec import JsonCodec
 
 
 class SubstrateActorDatabase(ServerActorDatabase, ABCSubstrateDatabase):
@@ -42,7 +41,7 @@ class SubstrateActorDatabase(ServerActorDatabase, ABCSubstrateDatabase):
             unit_dict = self.db.get_unit(unt_uid=str(uid))
             if unit_dict is not None:
                 pickled_unit = unit_dict.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                return restricted_loads(pickled_unit)
+                return JsonCodec.from_bytes(pickled_unit)
         except Exception as e:
             self.logger.error(traceback.format_exc())
             self.logger.error(e)
@@ -65,7 +64,7 @@ class SubstrateActorDatabase(ServerActorDatabase, ABCSubstrateDatabase):
             parent_id = parent['unt_id']
         res_id = str(u.get_reservation_id())
 
-        properties = pickle.dumps(u)
+        properties = JsonCodec.to_bytes(u)
         self.db.add_unit(slc_guid=slice_id, rsv_resid=res_id,
                          unt_uid=str(u.get_id()), unt_unt_id=parent_id,
                          unt_state=u.get_state().value, properties=properties)
@@ -78,7 +77,7 @@ class SubstrateActorDatabase(ServerActorDatabase, ABCSubstrateDatabase):
             if unit_dict_list is not None:
                 for u in unit_dict_list:
                     pickled_unit = u.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                    unit_obj = restricted_loads(pickled_unit)
+                    unit_obj = JsonCodec.from_bytes(pickled_unit)
                     result.append(unit_obj)
             return result
         except Exception as e:
@@ -89,5 +88,5 @@ class SubstrateActorDatabase(ServerActorDatabase, ABCSubstrateDatabase):
         self.db.remove_unit(unt_uid=str(uid))
 
     def update_unit(self, *, u: Unit):
-        properties = pickle.dumps(u)
+        properties = JsonCodec.to_bytes(u)
         self.db.update_unit(unt_uid=str(u.get_id()), properties=properties)
