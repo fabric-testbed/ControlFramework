@@ -23,6 +23,7 @@
 #
 #
 # Author: Komal Thareja (kthare10@renci.org)
+import copy
 import logging
 from datetime import datetime
 from typing import Tuple, List, Dict, Set, Callable, Optional
@@ -355,7 +356,9 @@ class NetworkNodeInventory(InventoryForType):
         node_map = tuple([graph_id, available.node_id])
         requested.set_node_map(node_map=node_map)
         if requested.labels is None or operation == ReservationOperation.Create:
-            requested.labels = Labels.update(lab=requested.get_label_allocations())
+            # A copy: labels must not share their PCI address lists with label_allocations, which the
+            # AM extends with the addresses it discovers
+            requested.labels = Labels.update(lab=copy.deepcopy(requested.get_label_allocations()))
 
         return requested
 
@@ -613,7 +616,9 @@ class NetworkNodeInventory(InventoryForType):
             if resource_type == ComponentType.Storage:
                 requested_component.capacity_allocations = Capacities(unit=1)
                 requested_component.label_allocations = Labels()
-                requested_component.label_allocations = Labels.update(lab=requested_component.get_labels())
+                # A copy, so that label_allocations do not share lists with labels
+                requested_component.label_allocations = Labels.update(
+                    lab=copy.deepcopy(requested_component.get_labels()))
                 continue
             available_components = graph_node.attached_components_info.get_devices_by_type(resource_type=resource_type)
             logger.debug(f"Available components of type: {resource_type} after excluding "
