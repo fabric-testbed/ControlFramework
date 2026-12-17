@@ -24,6 +24,7 @@
 #
 # Author: Komal Thareja (kthare10@renci.org)
 import signal
+import time
 
 
 class GracefulInterruptHandler(object):
@@ -46,6 +47,17 @@ class GracefulInterruptHandler(object):
     def handler(self, signum, frame):
         self.release()
         self.interrupted = True
+
+    def wait_for_interrupt(self, poll_seconds: float = 1.0):
+        """
+        Block until one of the signals arrives, checking once every poll_seconds.
+
+        The handler only sets a flag. It runs on the main thread, between any two bytecodes of the
+        code it interrupts, so it must not take a lock: if the main thread were waiting on a
+        threading.Event, the handler's set() could need the lock that wait() holds and hang.
+        """
+        while not self.interrupted:
+            time.sleep(poll_seconds)
 
     def __exit__(self, type, value, tb):
         self.release()

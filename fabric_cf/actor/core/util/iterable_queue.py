@@ -36,3 +36,17 @@ class IterableQueue:
                 yield self.source_queue.get_nowait()
             except Empty:
                 return
+
+
+def wait_for_batch(*, source_queue: Queue, timeout: float) -> list:
+    """
+    Wait up to timeout seconds for an item, then take whatever else is already queued without waiting.
+    @param source_queue queue to read
+    @param timeout seconds to wait for the first item
+    @return the items taken, oldest first; empty if none arrived in time
+    """
+    try:
+        first = source_queue.get(timeout=timeout)
+    except Empty:
+        return []
+    return [first] + list(IterableQueue(source_queue=source_queue))

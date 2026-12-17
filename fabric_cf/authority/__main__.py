@@ -23,7 +23,6 @@
 #
 #
 # Author: Komal Thareja (kthare10@renci.org)
-import time
 import traceback
 
 import prometheus_client
@@ -46,10 +45,9 @@ def main():
             prometheus_port = int(runtime_config.get(Constants.PROPERTY_CONF_PROMETHEUS_REST_PORT, None))
             prometheus_client.start_http_server(prometheus_port)
 
-            while True:
-                time.sleep(0.0001)
-                if h.interrupted:
-                    GlobalsSingleton.get().stop()
+            # Sleep until SIGINT/SIGTERM rather than polling for it
+            h.wait_for_interrupt()
+            GlobalsSingleton.get().stop()
     except Exception:
         traceback.print_exc()
 

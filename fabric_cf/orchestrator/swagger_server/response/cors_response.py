@@ -30,9 +30,9 @@ def delete_none(_dict):
     return _dict
 
 
-def cors_response(req: request, status_code: int = 200, body: object = None, x_error: str = None) -> Response:
+def cors_response(req: request, status_code: int = 200, body: object = None) -> Response:
     """
-    Return CORS Response object
+    Return CORS Response object. The details of an error are in the body only, not in a header.
     """
     response = Response(mimetype='application/json')
     response.status_code = status_code
@@ -42,10 +42,7 @@ def cors_response(req: request, status_code: int = 200, body: object = None, x_e
     response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
     response.headers['Access-Control-Allow-Headers'] = \
         'DNT, User-Agent, X-Requested-With, If-Modified-Since, Cache-Control, Content-Type, Range, Authorization'
-    response.headers['Access-Control-Expose-Headers'] = 'Content-Length, Content-Range, X-Error'
-
-    if x_error:
-        response.headers['X-Error'] = x_error
+    response.headers['Access-Control-Expose-Headers'] = 'Content-Length, Content-Range'
 
     return response
 
@@ -75,8 +72,7 @@ def cors_200_no_content(details: str = None) -> cors_response:
         req=request,
         status_code=200,
         body=json.dumps(delete_none(data_object.to_dict()), indent=_INDENT, sort_keys=True)
-        if _INDENT != 0 else json.dumps(delete_none(data_object.to_dict()), sort_keys=True),
-        x_error=details
+        if _INDENT != 0 else json.dumps(delete_none(data_object.to_dict()), sort_keys=True)
     )
 
 
@@ -91,8 +87,7 @@ def cors_400(details: str = None) -> cors_response:
         req=request,
         status_code=400,
         body=json.dumps(delete_none(error_object.to_dict()), indent=_INDENT, sort_keys=True)
-        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True),
-        x_error=details
+        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True)
     )
 
 
@@ -107,8 +102,7 @@ def cors_401(details: str = None) -> cors_response:
         req=request,
         status_code=401,
         body=json.dumps(delete_none(error_object.to_dict()), indent=_INDENT, sort_keys=True)
-        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True),
-        x_error=details
+        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True)
     )
 
 
@@ -123,8 +117,7 @@ def cors_403(details: str = None) -> cors_response:
         req=request,
         status_code=403,
         body=json.dumps(delete_none(error_object.to_dict()), indent=_INDENT, sort_keys=True)
-        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True),
-        x_error=details
+        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True)
     )
 
 
@@ -139,8 +132,7 @@ def cors_404(details: str = None) -> cors_response:
         req=request,
         status_code=404,
         body=json.dumps(delete_none(error_object.to_dict()), indent=_INDENT, sort_keys=True)
-        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True),
-        x_error=details
+        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True)
     )
 
 
@@ -155,6 +147,5 @@ def cors_500(details: str = None) -> cors_response:
         req=request,
         status_code=500,
         body=json.dumps(delete_none(error_object.to_dict()), indent=_INDENT, sort_keys=True)
-        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True),
-        x_error=details
+        if _INDENT != 0 else json.dumps(delete_none(error_object.to_dict()), sort_keys=True)
     )

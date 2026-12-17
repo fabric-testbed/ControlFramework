@@ -44,7 +44,7 @@ services:
       SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
       SCHEMA_REGISTRY_DEBUG: 'true'
   database:
-    image: fabrictestbed/postgres:12.3
+    image: fabrictestbed/postgres:17.7
     container_name: database
     restart: always
     ports:

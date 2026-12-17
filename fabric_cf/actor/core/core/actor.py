@@ -800,17 +800,29 @@ class ActorMixin(ABCActorMixin):
         """
         return self.event_processors[EventType.SyncEvent].execute_on_thread_sync(runnable=runnable)
 
-    def start(self):
+    def start(self, *, consume: bool = True):
         """
         Start an Actor
+        @param consume also start consuming messages from Kafka. An actor which still has to recover
+               is started without, and start_consuming() is called once it has recovered.
         """
         for x in self.event_processors.values():
             x.start()
+        if consume:
+            self.start_consuming()
+        if self.plugin.get_handler_processor() is not None:
+            self.plugin.get_handler_processor().start()
+
+    def start_consuming(self):
+        """
+        Start consuming messages from Kafka.
+
+        An actor which has not recovered refuses the requests it is sent, and the messages are
+        consumed all the same. Until this is called they wait in Kafka instead.
+        """
         self.rpc_consumer.start()
         for x in self.message_service:
             x.start()
-        if self.plugin.get_handler_processor() is not None:
-            self.plugin.get_handler_processor().start()
 
     def stop(self):
         """

@@ -1082,7 +1082,14 @@ class KernelWrapper:
         if reservation is None or update_data is None or caller is None:
             raise KernelException(Constants.INVALID_ARGUMENT)
 
-        target = self.kernel.validate(rid=reservation.get_reservation_id())
+        target = self.kernel.soft_validate(rid=reservation.get_reservation_id())
+        if target is None:
+            # The authority sends its lease updates to the client and to the broker. A reservation
+            # which was closed here and purged can still be sent one, typically the authority's
+            # confirmation of the close; there is nothing left to update.
+            self.logger.warning(f"Ignoring a lease update for reservation #{reservation.get_reservation_id()}, "
+                                f"which is not registered here; it may have been closed already")
+            return
         reservation.validate_incoming()
         self.kernel.update_lease(reservation=target, update=reservation, update_data=update_data)
 

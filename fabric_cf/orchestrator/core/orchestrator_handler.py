@@ -40,6 +40,8 @@ from fim.slivers.base_sliver import BaseSliver
 from fim.slivers.network_node import NodeSliver
 from fim.slivers.network_service import NetworkServiceSliver
 from fim.user import GraphFormat
+from fim.graph.abc_property_graph import PropertyGraphImportException
+from fim.user.model_element import TopologyException
 from fim.user.topology import ExperimentTopology
 
 from fabric_cf.actor.core.common.event_logger import EventLoggerSingleton
@@ -456,6 +458,8 @@ class OrchestratorHandler:
         new_slice_object = None
         asm_graph = None
         topology = None
+        # Set once the slice is handed to the thread which demands its reservations
+        queued = False
         try:
             from fabric_cf.actor.security.access_checker import AccessChecker
             fabric_token = AccessChecker.validate_and_decode_token(token=token)
@@ -468,8 +472,7 @@ class OrchestratorHandler:
 
             # Validate the slice graph
             create_ts = time.time()
-            topology = ExperimentTopology(graph_string=slice_graph, importer=NetworkXGraphImporterDisjoint())
-            topology.validate()
+            topology = self.__load_topology(slice_graph=slice_graph)
             self.logger.info(f"TV validate: TIME= {time.time() - create_ts:.0f}")
 
             create_ts = time.time()
@@ -557,6 +560,7 @@ class OrchestratorHandler:
                 # of create slice API
                 new_slice_object.update_topology(topology=topology)
                 self.controller_state.get_advance_scheduling_thread().queue_slice(controller_slice=new_slice_object)
+                queued = True
             else:
                 # Enqueue the slice on the demand thread
                 # Demand thread is responsible for demanding the reservations
@@ -567,15 +571,26 @@ class OrchestratorHandler:
                 new_slice_object.update_topology(topology=topology)
                 self.logger.info(f"OC wrapper: TIME= {time.time() - create_ts:.0f}")
                 self.controller_state.get_defer_thread().queue_slice(controller_slice=new_slice_object)
+                queued = True
                 self.logger.info(f"QU queue: TIME= {time.time() - create_ts:.0f}")
 
-            EventLoggerSingleton.get().log_slice_event(slice_object=slice_obj, action=ActionId.create,
-                                                       topology=topology)
+            # The slice is on its way; a failure to record it must not fail the request
+            try:
+                EventLoggerSingleton.get().log_slice_event(slice_object=slice_obj, action=ActionId.create,
+                                                           topology=topology)
+                controller.increment_metrics(project_id=project, oidc_sub=fabric_token.uuid)
+            except Exception as e:
+                self.logger.error(f"Slice {slice_id} created; failed to log the event or update metrics: {e}")
+                self.logger.error(traceback.format_exc())
 
-            controller.increment_metrics(project_id=project, oidc_sub=fabric_token.uuid)
             return ResponseBuilder.get_reservation_summary(res_list=computed_reservations)
         except Exception as e:
-            if slice_id is not None and controller is not None and asm_graph is not None:
+            if queued:
+                # The queued slice is being picked up by another thread, which waits for the lock
+                # released below and then demands the reservations. Removing the slice and its
+                # graph here would leave those reservations pointing at a slice that is gone.
+                self.logger.error(f"Slice {slice_id} is queued and left in place; failed after queueing: {e}")
+            elif slice_id is not None and controller is not None and asm_graph is not None:
                 FimHelper.delete_graph(graph_id=asm_graph.graph_id)
                 controller.remove_slice(slice_id=slice_id)
             self.logger.error(traceback.format_exc())
@@ -696,6 +711,11 @@ class OrchestratorHandler:
         """
         asm_graph = None
         topology = None
+        # Set once the slice in the database refers to the new graph; from then on the new graph
+        # belongs to the slice and is not removed if something fails
+        graph_adopted = False
+        # Set once the slice is handed to the thread which demands its reservations
+        queued = False
         try:
             controller = self.controller_state.get_management_actor()
             self.logger.debug(f"modify_slice invoked for Controller: {controller}")
@@ -716,8 +736,7 @@ class OrchestratorHandler:
                                             f"try again later")
 
             # Validate the slice graph
-            topology = ExperimentTopology(graph_string=slice_graph, importer=NetworkXGraphImporterDisjoint())
-            topology.validate()
+            topology = self.__load_topology(slice_graph=slice_graph)
 
             asm_graph = FimHelper.get_neo4j_asm_graph(slice_graph=slice_graph)
 
@@ -744,13 +763,19 @@ class OrchestratorHandler:
 
             # Slice has sliver modifications - add/remove/update for slivers requiring AM updates
             modify_state = slice_object.has_sliver_updates_at_authority()
+            old_graph_id = None
             meta_data_updates = slice_object.has_meta_data_updates(topology_diff=topology_diff)
 
             if topology_diff is not None and (modify_state or meta_data_updates):
                 slice_object.update_topology(topology=topology)
-                FimHelper.delete_graph(graph_id=slice_obj.get_graph_id())
-                graph_id = asm_graph.get_graph_id()
-                slice_obj.graph_id = graph_id
+                # The old graph is removed below, once the slice is saved with the new one
+                old_graph_id = slice_obj.get_graph_id()
+                slice_obj.graph_id = asm_graph.get_graph_id()
+
+            # A modify which changes nothing keeps the graph the slice has. The graph loaded for the
+            # request is then used by nobody: the slice does not refer to it, and without sliver
+            # updates the slice is not queued.
+            new_graph_unused = old_graph_id is None and not modify_state
 
             config_props = slice_obj.get_config_properties()
             config_props[Constants.PROJECT_ID] = project
@@ -759,7 +784,18 @@ class OrchestratorHandler:
             slice_obj.set_config_properties(value=config_props)
             slice_obj.state = SliceState.Modifying.value
 
-            if not controller.update_slice(slice_obj=slice_obj, modify_state=modify_state):
+            if controller.update_slice(slice_obj=slice_obj, modify_state=modify_state):
+                if old_graph_id is not None:
+                    graph_adopted = True
+                    # The slice is saved with the new graph. Failing to remove the old one leaves a
+                    # stale graph behind, which must not stop the modify from being carried out.
+                    try:
+                        FimHelper.delete_graph(graph_id=old_graph_id)
+                    except Exception as e:
+                        self.logger.error(f"Slice {slice_id}: failed to remove the old graph {old_graph_id}: {e}")
+                        self.logger.error(traceback.format_exc())
+            else:
+                # The slice in the database still refers to the old graph; keep it
                 self.logger.error(f"Failed to update slice: {slice_id} error: {controller.get_last_error()}")
 
             if modify_state:
@@ -767,15 +803,32 @@ class OrchestratorHandler:
                 # Demand thread is responsible for demanding the reservations
                 # Helps improve the create response time
                 self.controller_state.get_defer_thread().queue_slice(controller_slice=slice_object)
+                queued = True
             # Sliver has meta data update
             else:
                 self.logger.debug("Slice only has UserData updates")
 
-            EventLoggerSingleton.get().log_slice_event(slice_object=slice_obj, action=ActionId.modify,
-                                                       topology=topology)
-            return ResponseBuilder.get_reservation_summary(res_list=computed_reservations)
+            # The modify is on its way; a failure to record it must not fail the request
+            try:
+                EventLoggerSingleton.get().log_slice_event(slice_object=slice_obj, action=ActionId.modify,
+                                                           topology=topology)
+            except Exception as e:
+                self.logger.error(f"Slice {slice_id} modified; failed to log the event: {e}")
+                self.logger.error(traceback.format_exc())
+            summary = ResponseBuilder.get_reservation_summary(res_list=computed_reservations)
+
+            if new_graph_unused:
+                # Best effort; failing to remove it leaves a stale graph and must not fail the request
+                try:
+                    FimHelper.delete_graph(graph_id=asm_graph.get_graph_id())
+                except Exception as e:
+                    self.logger.error(f"Slice {slice_id}: failed to remove the unused graph "
+                                      f"{asm_graph.get_graph_id()}: {e}")
+                    self.logger.error(traceback.format_exc())
+            return summary
         except Exception as e:
-            if asm_graph is not None:
+            # A graph the slice has adopted, or a queued slice is working with, is left in place
+            if asm_graph is not None and not graph_adopted and not queued:
                 FimHelper.delete_graph(graph_id=asm_graph.get_graph_id())
 
             self.logger.error(traceback.format_exc())
@@ -873,7 +926,8 @@ class OrchestratorHandler:
                 raise OrchestratorException(f"Slice# {slice_obj} does not have graph id")
 
             if not SliceState.is_modified(state=slice_state):
-                slice_topology = FimHelper.get_graph(graph_id=slice_obj.get_graph_id())
+                # An ExperimentTopology, like the pruned one below; a plain property graph has no serialize()
+                slice_topology = FimHelper.get_experiment_topology(graph_id=slice_obj.get_graph_id())
             # Prune the slice topology only if slice was modified
             else:
                 slice_topology = FimHelper.prune_graph(graph_id=slice_obj.get_graph_id())
@@ -881,7 +935,7 @@ class OrchestratorHandler:
                 controller.accept_update_slice(slice_id=ID(uid=slice_id))
 
             slice_model_str = slice_topology.serialize()
-            return ResponseBuilder.get_slice_summary(slice_list=slice_list, slice_model=slice_model_str)[0]
+            return ResponseBuilder.get_slice_summary(slice_list=[slice_obj], slice_model=slice_model_str)[0]
         except Exception as e:
             self.logger.error(traceback.format_exc())
             self.logger.error(f"Exception occurred processing modify_accept e: {e}")
@@ -1060,6 +1114,36 @@ class OrchestratorHandler:
 
         return new_time
 
+    @staticmethod
+    def __load_topology(*, slice_graph: str) -> ExperimentTopology:
+        """
+        Load and validate the slice graph sent by the user.
+
+        Only what FIM reports about the graph itself is passed on to the user. Any other failure
+        is unexpected and is left to be reported as an internal error.
+        :param slice_graph: slice graph
+        :return: topology
+        :raises OrchestratorException: Bad request, saying what is wrong with the graph
+        """
+        topology = None
+        try:
+            topology = ExperimentTopology(graph_string=slice_graph, importer=NetworkXGraphImporterDisjoint())
+            topology.validate()
+            return topology
+        except Exception as e:
+            # The caller only cleans up a topology it was given
+            if topology is not None and topology.graph_model is not None:
+                topology.graph_model.delete_graph()
+            if isinstance(e, TopologyException):
+                # A constraint the requested topology does not meet
+                raise OrchestratorException(message=f"Invalid slice graph: {e}",
+                                            http_error_code=BAD_REQUEST) from e
+            if isinstance(e, PropertyGraphImportException):
+                # The text names the temporary file the graph was read from; not for the user
+                raise OrchestratorException(message="Invalid slice graph: the graph could not be read",
+                                            http_error_code=BAD_REQUEST) from e
+            raise
+
     def __compute_lease_end_time(self, lease_end_time: datetime = None, allow_long_lived: bool = False,
                                  project_id: str = None,
                                  lifetime: int = Constants.DEFAULT_LEASE_IN_HOURS) -> tuple[datetime, datetime]:
@@ -1071,13 +1155,14 @@ class OrchestratorHandler:
         :param project_id: Project ID to check for special duration limits.
         :param lifetime: Requested lease duration in hours. Defaults to the system-defined lease duration.
         :return: A tuple containing the start time (current time) and the computed end time.
-        :raises ValueError: If the lease end time is in the past.
+        :raises OrchestratorException: Bad request, if the lease end time is in the past.
         """
         base_time = datetime.now(timezone.utc)
 
         # Raise an error if lease_end_time is in the past
         if lease_end_time and lease_end_time < base_time:
-            raise ValueError("Requested lease end time is in the past.")
+            raise OrchestratorException(message="Requested lease end time is in the past.",
+                                        http_error_code=BAD_REQUEST)
 
         default_max_duration = (Constants.LONG_LIVED_SLICE_TIME_WEEKS
                                 if allow_long_lived else Constants.DEFAULT_MAX_DURATION_IN_WEEKS).total_seconds()

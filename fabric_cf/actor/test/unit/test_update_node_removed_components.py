@@ -12,7 +12,9 @@ import unittest
 from unittest import mock
 
 from fim.slivers.attached_components import AttachedComponentsInfo, ComponentSliver, ComponentType
+from fim.graph.abc_property_graph import PropertyGraphQueryException
 from fim.slivers.network_node import NodeSliver
+from fim.slivers.network_service import NetworkServiceSliver
 
 from fabric_cf.actor.core.kernel.reservation_states import ReservationStates
 from fabric_cf.actor.fim.fim_helper import FimHelper
@@ -86,6 +88,68 @@ class UpdateNodeRemovedComponentsTest(unittest.TestCase):
     def test_node_is_not_rebuilt_from_the_graph(self):
         self.update(node_sliver("nic1"))
         self.asm_graph.build_deep_node_sliver.assert_not_called()
+
+
+class UpdateNodeNotInGraphTest(unittest.TestCase):
+    """
+    A modify that removes a node or network service replaces the slice graph at once; the updates for the
+    removed reservation's close arrive afterwards. FIM raises on the lookup, which was logged as
+    "ASM update_node FAILED" with a traceback every time. Now it is one INFO line and nothing is updated.
+    """
+    def setUp(self):
+        self.logger = mock.MagicMock()
+        globals_patch = mock.patch("fabric_cf.actor.core.container.globals.GlobalsSingleton")
+        globals_patch.start().get.return_value.get_logger.return_value = self.logger
+        self.addCleanup(globals_patch.stop)
+
+        def missing(node_id):
+            raise PropertyGraphQueryException(graph_id="g", node_id=node_id, msg="Unable to find node")
+
+        topo_patch = mock.patch("fabric_cf.actor.fim.fim_helper.ExperimentTopology")
+        self.topo = topo_patch.start().return_value
+        self.topo._get_node_by_id.side_effect = missing
+        self.topo._get_ns_by_id.side_effect = missing
+        self.addCleanup(topo_patch.stop)
+
+    def update(self, sliver):
+        FimHelper.update_node(sliver=sliver, reservation_id="rid", state="Active", error_message=None,
+                              asm_graph=mock.MagicMock())
+
+    def assert_skipped(self, kind: str):
+        self.logger.error.assert_not_called()
+        line = self.logger.info.call_args.args
+        self.assertTrue(line[0].startswith("ASM update_node SKIPPED"))
+        self.assertEqual(kind, line[1])
+        self.assertIn("rid", line)
+
+    def test_removed_node(self):
+        self.update(node_sliver("nic1"))
+        self.assert_skipped("NodeSliver")
+
+    def test_removed_network_service(self):
+        ns = NetworkServiceSliver()
+        ns.set_name("net1")
+        ns.node_id = "net1-id"
+        self.update(ns)
+        self.assert_skipped("NetworkServiceSliver")
+
+    def assert_failed(self):
+        self.assertTrue(self.logger.error.call_args.args[0].startswith("ASM update_node FAILED"))
+        self.assertFalse(any(c.args[0].startswith("ASM update_node SKIPPED")
+                             for c in self.logger.info.call_args_list))
+
+    def test_other_query_error_is_still_a_failure(self):
+        self.topo._get_node_by_id.side_effect = PropertyGraphQueryException(
+            graph_id="g", node_id="node1-id", msg="Unable to query node properties")
+        self.update(node_sliver("nic1"))
+        self.assert_failed()
+
+    def test_missing_other_node_is_still_a_failure(self):
+        # e.g. a neighbour looked up while building the node object
+        self.topo._get_node_by_id.side_effect = PropertyGraphQueryException(
+            graph_id="g", node_id="some-other-node", msg="Unable to find node")
+        self.update(node_sliver("nic1"))
+        self.assert_failed()
 
 
 if __name__ == "__main__":

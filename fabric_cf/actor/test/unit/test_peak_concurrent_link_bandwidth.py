@@ -59,8 +59,8 @@ class TestPeakConcurrentLinkBandwidth(unittest.TestCase):
         self.assertEqual(max(usage_at_peaks(allocations=[], start=self.day(0), end=self.day(1), zero=0)), 0)
 
     def db_with_rows(self, rows):
-        db = PsqlDatabase.__new__(PsqlDatabase)
-        db.logger = logging.getLogger("test-peak-link-bw")
+        # No database: the engine is never used, the session is replaced below
+        db = PsqlDatabase(logger=logging.getLogger("test-peak-link-bw"), engine=MagicMock())
         query = MagicMock()
         for m in ["join", "filter", "options"]:
             getattr(query, m).return_value = query

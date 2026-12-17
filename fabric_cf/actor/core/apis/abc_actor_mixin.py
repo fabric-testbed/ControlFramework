@@ -270,9 +270,16 @@ class ABCActorMixin(ABCActorIdentity, ABCTick, ABCTimerQueue):
         """
 
     @abstractmethod
-    def start(self):
+    def start(self, *, consume: bool = True):
         """
         Performs all required actions when starting an actor.
+        @param consume also start consuming messages from Kafka
+        """
+
+    @abstractmethod
+    def start_consuming(self):
+        """
+        Start consuming messages from Kafka; for an actor started with consume=False.
         """
 
     @abstractmethod

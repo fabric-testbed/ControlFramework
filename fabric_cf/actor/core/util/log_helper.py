@@ -27,6 +27,7 @@ import logging
 import os
 import threading
 from logging.handlers import RotatingFileHandler
+from typing import List
 
 
 class LogHelper:
@@ -85,6 +86,23 @@ class LogHelper:
         console_handler.setLevel(logging.CRITICAL)
         console_log.addHandler(console_handler)
         return log
+
+    @staticmethod
+    def share_handlers(*, log: logging.Logger, names: List[str], level: int = logging.WARNING):
+        """
+        Write what the named loggers log to the handlers of log, from the given level up.
+
+        A module which logs through a logger of its own, logging.getLogger(__name__), otherwise
+        reaches only the root logger, whose console handler drops everything below CRITICAL.
+        Calling this again replaces the handlers set before, so nothing is written twice.
+        @param log logger whose handlers to use, such as the actor's
+        @param names names of the loggers to route
+        @param level lowest level to write
+        """
+        for name in names:
+            other = logging.getLogger(name)
+            other.handlers = list(log.handlers)
+            other.setLevel(level)
 
     @staticmethod
     def thread_id_filter(record):
