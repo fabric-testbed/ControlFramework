@@ -56,17 +56,7 @@ class ComponentLabelCopiesTest(unittest.TestCase):
         return NetworkNodeInventory._NetworkNodeInventory__check_component_labels_and_capacities(
             available=available_gpu(), graph_id="graph", requested=requested_gpu(), logger=self.logger)
 
-    def test_labels_are_a_copy_of_the_allocation(self):
-        gpu = self.allocate()
-        self.assertEqual(["0000:25:00.0", "0000:25:00.1"], gpu.labels.bdf)
-        self.assertEqual(gpu.label_allocations.bdf, gpu.labels.bdf)
-        self.assertIsNot(gpu.label_allocations.bdf, gpu.labels.bdf)
-        self.assertIsNot(gpu.label_allocations.numa, gpu.labels.numa)
-
-    def test_addresses_the_am_adds_stay_in_the_allocation(self):
-        gpu = self.allocate()
-        gpu.label_allocations.bdf.append("0000:25:00.2")
-        self.assertEqual(["0000:25:00.0", "0000:25:00.1"], gpu.labels.bdf)
+    # That labels and label_allocations are separate lists is tested in test_component_labels_copy.py
 
     def test_json_reads_back_what_was_allocated(self):
         gpu = self.allocate()
