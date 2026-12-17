@@ -148,6 +148,44 @@ class AggregatedBQMPlugin:
             return Capacities(bw=bw_used).to_json()
 
     @staticmethod
+    def _bw(value) -> Optional[float]:
+        """Bandwidth (Gbps) of a Capacities object or its JSON, or None."""
+        if not value:
+            return None
+        try:
+            obj = Capacities.from_json(value) if isinstance(value, str) else value
+            return getattr(obj, 'bw', None)
+        except Exception:
+            return None
+
+    @staticmethod
+    def link_bandwidth_summary(*, cbm_link_props: dict, occupied=None,
+                               occupancy_known: bool = True) -> tuple:
+        """
+        Capacity, allocated and available bandwidth of an inter-site link, for the summary.
+
+        Follows what plug_produce_bqm() advertises for query_level >= 1: the link's capacity
+        is what was delegated to the broker (CBM capacity_allocations), falling back to the
+        CBM capacity; allocated is what existing reservations hold; available is capacity
+        minus allocated. Anything that cannot be computed is None, never a guess.
+
+        :param cbm_link_props: CBM link node properties
+        :param occupied: occupied capacity from occupied_link_capacity() (Capacities or JSON)
+        :param occupancy_known: False when occupancy was not computed (query_level 0, debug)
+        :return: (bandwidth, allocated_bandwidth, available_bandwidth)
+        """
+        bw = AggregatedBQMPlugin._bw(cbm_link_props.get(ABCPropertyGraph.PROP_CAPACITY_ALLOCATIONS))
+        if bw is None:
+            bw = AggregatedBQMPlugin._bw(cbm_link_props.get(ABCPropertyGraph.PROP_CAPACITIES))
+        if not occupancy_known:
+            return bw, None, None
+        alloc_bw = AggregatedBQMPlugin._bw(occupied) if occupied else 0
+        if alloc_bw is None:  # occupancy present but unreadable: unknown, not zero
+            return bw, None, None
+        available_bw = max(0, bw - alloc_bw) if bw is not None else None
+        return bw, alloc_bw, available_bw
+
+    @staticmethod
     def build_node_slivers(*, cbm: ABCCBMPropertyGraph) -> List[NodeSliver]:
         """
         Build the deep sliver of every network node in the CBM: servers, switches and facilities with
@@ -1057,34 +1095,12 @@ class AggregatedBQMPlugin:
             _, cbm_sink_cp_props = cbm.get_node_properties(node_id=sink_cp)
             _, cbm_link_props = cbm.get_node_properties(node_id=link)
 
-            # Extract bandwidth
-            bw = None
-            available_bw = None
-            alloc_bw = None
-            cap_json = cbm_link_props.get(ABCPropertyGraph.PROP_CAPACITIES)
-            if cap_json:
-                try:
-                    cap_obj = Capacities.from_json(cap_json) if isinstance(cap_json, str) else cap_json
-                    bw = getattr(cap_obj, 'bw', None)
-                except Exception:
-                    pass
-
-            available_json = cbm_link_props.get(ABCPropertyGraph.PROP_CAPACITY_ALLOCATIONS)
-            if available_json:
-                try:
-                    available_obj = Capacities.from_json(available_json) if isinstance(available_json, str) else available_json
-                    available_bw = getattr(available_obj, 'bw', None)
-                except Exception:
-                    pass
-
+            occupied = None
             if not self.DEBUG_FLAG and query_level != 0:
                 occupied = self.occupied_link_capacity(node_id=link, db=db, start=start, end=end)
-                if occupied:
-                    try:
-                        occ_obj = Capacities.from_json(occupied) if isinstance(occupied, str) else occupied
-                        alloc_bw = getattr(occ_obj, 'bw', None)
-                    except Exception:
-                        pass
+            bw, alloc_bw, available_bw = self.link_bandwidth_summary(
+                cbm_link_props=cbm_link_props, occupied=occupied,
+                occupancy_known=not self.DEBUG_FLAG and query_level != 0)
 
             # Extract port names from connection point labels
             def _extract_port(cp_props):
@@ -1104,7 +1120,7 @@ class AggregatedBQMPlugin:
                 "name": link_name,
                 "layer": link_layer,
                 "bandwidth": bw,
-                "available_bandwidth": available_bw if available_bw is not None else bw,
+                "available_bandwidth": available_bw,
                 "allocated_bandwidth": alloc_bw,
                 "sites": (source_site, sink_site),
                 "endpoints": [
