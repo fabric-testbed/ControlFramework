@@ -76,6 +76,11 @@ TYPES = [
     ("BrokerDelegation", "fabric_cf.actor.core.delegation.broker_delegation:BrokerDelegation", KIND_CLASS, 1),
     ("PoaStates", "fabric_cf.actor.core.kernel.poa:PoaStates", KIND_ENUM, 1),
     ("Poa", "fabric_cf.actor.core.kernel.poa:Poa", KIND_CLASS, 1),
+    # POAs created before the API sent plain dicts (#448) hold these request models
+    ("PoaPostDataVcpuCpuMap",
+     "fabric_cf.orchestrator.swagger_server.models.poa_post_data_vcpu_cpu_map:PoaPostDataVcpuCpuMap", KIND_CLASS, 1),
+    ("PoaPostDataKeys", "fabric_cf.orchestrator.swagger_server.models.poa_post_data_keys:PoaPostDataKeys",
+     KIND_CLASS, 1),
 
     # Proxies to other actors
     ("KafkaProxy", "fabric_cf.actor.core.proxies.kafka.kafka_proxy:KafkaProxy", KIND_CLASS, 1),

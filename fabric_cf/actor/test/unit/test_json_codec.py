@@ -178,6 +178,18 @@ class RoundTripTest(unittest.TestCase):
         back = round_trip(rset)
         self.assertEqual([u.get_id()], list(back.resources.units.keys()))
 
+    def test_poa_with_request_models(self):
+        # A POA stored before the API sent plain dicts (#448) holds the request models; one is on production
+        from fabric_cf.actor.core.kernel.poa import Poa
+        from fabric_cf.orchestrator.swagger_server.models.poa_post_data_keys import PoaPostDataKeys
+        from fabric_cf.orchestrator.swagger_server.models.poa_post_data_vcpu_cpu_map import PoaPostDataVcpuCpuMap
+        poa = Poa(poa_id="poa-1", operation="cpupin", sliver_id=ID(uid="sliver-1"),
+                  vcpu_cpu_map=[PoaPostDataVcpuCpuMap(vcpu="0", cpu="12")],
+                  keys=[PoaPostDataKeys(key="ssh-ed25519 AAAA", comment="c")])
+        back = round_trip(poa)
+        self.assertEqual("12", back.vcpu_cpu_map[0].cpu)
+        self.assertEqual("c", back.keys[0].comment)
+
 
 class SafetyTest(unittest.TestCase):
     def test_unlisted_type_is_not_written(self):
