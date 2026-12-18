@@ -25,8 +25,6 @@
 # Author: Komal Thareja (kthare10@renci.org)
 from __future__ import annotations
 
-import pickle
-from fabric_cf.actor.security.restricted_unpickler import restricted_loads
 from typing import TYPE_CHECKING, List
 
 from fabric_cf.actor.core.common.constants import Constants
@@ -34,6 +32,7 @@ from fabric_cf.actor.core.common.exceptions import DatabaseException
 from fabric_cf.actor.core.apis.abc_actor_mixin import ABCActorMixin, ActorType
 from fabric_cf.actor.core.apis.abc_container_database import ABCContainerDatabase
 from fabric_cf.actor.db.psql_database import PsqlDatabase
+from fabric_cf.actor.core.util.json_codec import JsonCodec
 
 if TYPE_CHECKING:
     from fabric_cf.actor.core.apis.abc_management_object import ABCManagementObject
@@ -97,7 +96,7 @@ class ContainerDatabase(ABCContainerDatabase):
         Add an actor
         @param actor actor
         """
-        properties = pickle.dumps(actor)
+        properties = JsonCodec.to_bytes(actor)
         self.db.add_actor(name=actor.get_name(), guid=str(actor.get_guid()), act_type=actor.get_type().value,
                           properties=properties)
 
@@ -137,7 +136,7 @@ class ContainerDatabase(ABCContainerDatabase):
                 result = []
                 for a in act_dict_list:
                     pickled_actor = a.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                    act_obj = restricted_loads(pickled_actor)
+                    act_obj = JsonCodec.from_bytes(pickled_actor)
                     result.append(act_obj)
             return result
         except Exception as e:
@@ -155,7 +154,7 @@ class ContainerDatabase(ABCContainerDatabase):
             act_dict = self.db.get_actor(name=actor_name)
             if act_dict is not None:
                 pickled_actor = act_dict.get(Constants.PROPERTY_PICKLE_PROPERTIES)
-                return restricted_loads(pickled_actor)
+                return JsonCodec.from_bytes(pickled_actor)
         except Exception as e:
             self.logger.error(e)
         return result

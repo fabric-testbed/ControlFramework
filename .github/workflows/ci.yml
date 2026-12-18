@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, rel-2.0.1]
+    branches: [main, rel-2.0.1, rel-2.2.0]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -30,7 +30,14 @@ jobs:
           python -m pip install --upgrade pip
           # Install the package (runtime deps) plus pytest. We intentionally do
           # not use the [test] extra, which still pins the unmaintained 'nose'.
-          pip install . pytest
+          # docker-overrides.txt, when present, lists versions newer than some dependency pins
+          # allow (as the actor images install them); apply it the same way here.
+          if [ -f docker-overrides.txt ]; then
+            pip install uv
+            uv pip install --system --override docker-overrides.txt . pytest
+          else
+            pip install . pytest
+          fi
 
       - name: Byte-compile the whole package (syntax check)
         run: python -m compileall fabric_cf
