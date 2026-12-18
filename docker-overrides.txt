@@ -1,7 +1,4 @@
 # Dependency overrides for the actor images and CI, applied with `uv pip install --override`.
-# fabrictestbed 2.0.12 -> fabric-orchestrator-client 2.0.1 pins fabric-fim==2.0.1, and
-# fabric-am-handlers 2.1.0 pins fabric-cf==2.1.0 (and through it fabric-message-bus 2.1.0); the
-# JSON serialization needs the versions below. Drop an entry once the pinning packages are
-# released with it.
-fabric-fim==2.1.0
-fabric-message-bus==2.2.0b1
+# None are needed at present: fabrictestbed 2.1.0 brings fabric-fim 2.1.0, and the authority image
+# installs fabric-am-handlers against this checkout of fabric-cf (Dockerfile-auth adds that
+# override). Add a pin here when a dependency's own pins have to be overridden.
