@@ -22,6 +22,7 @@ COPY README.md /usr/src/app/
 COPY LICENSE /usr/src/app/
 COPY tools/audit.py /usr/src/app/
 COPY tools/export.py /usr/src/app/
+COPY tools/migrate_json.py /usr/src/app/
 COPY tools/install.sh /usr/src/app/
 
 RUN pip install uv && uv pip install --python /opt/venv/bin/python --override /usr/src/app/docker-overrides.txt .
