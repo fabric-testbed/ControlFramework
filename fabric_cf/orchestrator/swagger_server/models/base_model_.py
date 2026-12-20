@@ -17,6 +17,16 @@ class Model(object):
     # value is json key in definition.
     attribute_map = {}
 
+    # Not generated: a model is stored with its field values only. swagger_types (which holds Python
+    # types) and attribute_map are the same for every instance of a class and are rebuilt by __init__.
+    # Keep these two methods if the models are regenerated.
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k not in ('swagger_types', 'attribute_map')}
+
+    def __setstate__(self, state):
+        type(self).__init__(self)
+        self.__dict__.update(state)
+
     @classmethod
     def from_dict(cls: typing.Type[T], dikt) -> T:
         """Returns the dict as a model"""

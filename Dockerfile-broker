@@ -16,13 +16,15 @@ RUN apt-get install cron -y
 COPY docker-entrypoint.sh /usr/src/app/
 COPY fabric_cf /usr/src/app/fabric_cf
 COPY pyproject.toml /usr/src/app/
+COPY docker-overrides.txt /usr/src/app/
 COPY README.md /usr/src/app/
 COPY LICENSE /usr/src/app/
 COPY tools/audit.py /usr/src/app/
 COPY tools/export.py /usr/src/app/
+COPY tools/migrate_json.py /usr/src/app/
 COPY tools/install.sh /usr/src/app/
 
-RUN pip install .
+RUN pip install uv && uv pip install --python /opt/venv/bin/python --override /usr/src/app/docker-overrides.txt .
 RUN mkdir -p "/etc/fabric/message_bus/schema"
 RUN mkdir -p "/etc/fabric/actor/config"
 RUN mkdir -p "/var/log/actor"

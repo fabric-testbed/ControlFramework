@@ -114,10 +114,13 @@ class Controller(ActorMixin, ABCController):
         if hasattr(self, 'pluggable_registry'):
             del state['pluggable_registry']
 
+        # Rebuilt when the actor starts consuming; nothing to keep
+        state.pop('rpc_consumer', None)
         return state
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        self.rpc_consumer = None
         self.recovered = False
         self.wrapper = None
         self.logger = None

@@ -63,7 +63,8 @@ class ControllerTicketReviewPolicy(ControllerSimplePolicy):
         del state['pending_notify']
         del state['lazy_close']
         del state['pending_redeem']
-
+        # Rebuilt by initialize(), and it holds live reservations
+        state.pop('calendar', None)
         return state
 
     def __setstate__(self, state):
@@ -76,6 +77,7 @@ class ControllerTicketReviewPolicy(ControllerSimplePolicy):
         self.pending_notify = ReservationSet()
         self.lazy_close = False
         self.pending_redeem = ReservationSet()
+        self.calendar = None
 
     def check_pending(self):
         """

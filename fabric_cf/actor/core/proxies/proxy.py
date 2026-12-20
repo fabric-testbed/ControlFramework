@@ -23,14 +23,10 @@
 #
 #
 # Author: Komal Thareja (kthare10@renci.org)
-import pickle
-from fabric_cf.actor.security.restricted_unpickler import restricted_loads
-import traceback
 
 from fabric_cf.actor.core.apis.abc_actor_mixin import ABCActorMixin
 from fabric_cf.actor.core.apis.abc_base_plugin import ABCBasePlugin
 from fabric_cf.actor.core.apis.abc_callback_proxy import ABCCallbackProxy
-from fabric_cf.actor.core.apis.abc_concrete_set import ABCConcreteSet
 from fabric_cf.actor.core.apis.abc_proxy import ABCProxy
 from fabric_cf.actor.core.common.constants import Constants
 from fabric_cf.actor.core.common.exceptions import ProxyException
@@ -115,17 +111,6 @@ class Proxy(ABCProxy):
             else:
                 ActorRegistrySingleton.get().register_proxy(proxy=proxy_reload_from_db)
         return proxy_reload_from_db
-
-    @staticmethod
-    def decode(*, encoded, plugin: ABCBasePlugin) -> ABCConcreteSet:
-        try:
-            decoded_resource = restricted_loads(encoded)
-            decoded_resource.restore(plugin=plugin, reservation=None)
-            return decoded_resource
-        except Exception as e:
-            traceback.print_exc()
-            print("Exception occurred while decoding {}".format(e))
-        return None
 
     def __init__(self, *, auth: AuthToken = None):
         self.logger = None

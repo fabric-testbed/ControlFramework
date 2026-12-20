@@ -89,15 +89,15 @@ class AuthorityCalendarPolicy(AuthorityPolicy):
 
     def __getstate__(self):
         state = self.__dict__.copy()
-        del state['logger']
-        del state['actor']
-        del state['clock']
-        del state['initialized']
-        del state['controls_by_resource_type']
-        del state['calendar']
-        del state['aggregate_resource_model']
-        del state['lock']
-        del state['delegations']
+        state.pop('logger', None)
+        state.pop('actor', None)
+        state.pop('clock', None)
+        state.pop('initialized', None)
+        state.pop('controls_by_resource_type', None)
+        state.pop('calendar', None)
+        state.pop('aggregate_resource_model', None)
+        state.pop('lock', None)
+        state.pop('delegations', None)
 
         return state
 

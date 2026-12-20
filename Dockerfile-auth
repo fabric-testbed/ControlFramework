@@ -19,18 +19,22 @@ RUN apt-get install sshpass -y
 COPY docker-entrypoint.sh /usr/src/app/
 COPY fabric_cf /usr/src/app/fabric_cf
 COPY pyproject.toml /usr/src/app/
+COPY docker-overrides.txt /usr/src/app/
 COPY README.md /usr/src/app/
 COPY LICENSE /usr/src/app/
 COPY tools/audit.py /usr/src/app/
 COPY tools/export.py /usr/src/app/
+COPY tools/migrate_json.py /usr/src/app/
 COPY tools/install.sh /usr/src/app/
 
-RUN pip install .
+RUN pip install uv && uv pip install --python /opt/venv/bin/python --override /usr/src/app/docker-overrides.txt .
 RUN mkdir -p "/etc/fabric/message_bus/schema"
 RUN mkdir -p "/etc/fabric/actor/config"
 RUN mkdir -p "/var/log/actor"
 RUN cp /opt/venv/lib/python3.13/site-packages/fabric_mb/message_bus/schema/*.avsc /etc/fabric/message_bus/schema
-RUN pip install fabric-am-handlers==${HANDLERS_VER}
+# Keep this source tree as fabric-cf: the handlers pin an older fabric-cf from PyPI
+RUN cp /usr/src/app/docker-overrides.txt /tmp/am-overrides.txt && echo "fabric-cf @ file:///usr/src/app" >> /tmp/am-overrides.txt && \
+    uv pip install --python /opt/venv/bin/python --override /tmp/am-overrides.txt fabric-am-handlers==${HANDLERS_VER}
 RUN ansible-galaxy collection install community.libvirt 'openstack.cloud:<2.0.0' cisco.nso
 RUN sh /usr/src/app/install.sh
 
