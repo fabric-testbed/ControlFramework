@@ -36,6 +36,7 @@ from fabric_cf.orchestrator.swagger_server.models.slice_details import SliceDeta
 from fabric_cf.orchestrator.swagger_server.models.slices import Slices  # noqa: E501
 from fabric_cf.orchestrator.swagger_server.models.slivers import Slivers  # noqa: E501
 from fabric_cf.orchestrator.swagger_server.models.status200_ok_no_content import Status200OkNoContent  # noqa: E501
+from fabric_cf.orchestrator.swagger_server.request_origin import request_origin
 from fabric_cf.orchestrator.swagger_server import received_counter, success_counter, failure_counter
 from fabric_cf.orchestrator.swagger_server.response.constants import POST_METHOD, SLICES_CREATE_PATH, DELETE_METHOD, \
     SLICES_DELETE_PATH, GET_METHOD, SLICES_GET_PATH, SLICES_RENEW_PATH, SLICES_GET_SLICE_ID_PATH, SLICES_MODIFY_PATH, \
@@ -116,7 +117,7 @@ def slices_creates_post(body: SlicesPost, name, lifetime=None, lease_start_time=
         # Create the slice and assemble the response
         slivers_dict = handler.create_slice(token=token, slice_name=name, slice_graph=body.graph_model,
                                             lease_start_time=start, lease_end_time=end,
-                                            ssh_key=ssh_key, lifetime=lifetime)
+                                            ssh_key=ssh_key, lifetime=lifetime, origin=request_origin())
         response = Slivers()
         response.data = [Sliver().from_dict(s) for s in slivers_dict]
         response.size = len(response.data)
