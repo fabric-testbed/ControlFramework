@@ -197,7 +197,7 @@ class Globals:
         self.jwt_validator = JWTValidator(url=CREDMGR_CERTS,
                                           refresh_period=timedelta(hours=t.hour, minutes=t.minute, seconds=t.second))
         from urllib.parse import urlparse
-        t = datetime.strptime(CREDMGR_KEY_REFRESH, "%H:%M:%S")
+        t = datetime.strptime(CREDMGR_TRL_REFRESH, "%H:%M:%S")
         self.token_validator = TokenValidator(credmgr_host=str(urlparse(CREDMGR_CERTS).hostname),
                                               refresh_period=timedelta(hours=t.hour, minutes=t.minute, seconds=t.second),
                                               jwt_validator=self.jwt_validator)
