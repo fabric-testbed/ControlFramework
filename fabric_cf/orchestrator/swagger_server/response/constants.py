@@ -36,6 +36,8 @@ RESOURCES_FIND_SLOT_PATH = '/resources/find-slot'
 PORTAL_RESOURCES_PATH = '/portalresources'
 PORTAL_RESOURCES_SUMMARY_PATH = '/portalresources/summary'
 
+# Metrics label for POST /slices/creates. The /slices/create endpoint was removed; the value is kept so
+# existing Prometheus series and dashboards do not change.
 SLICES_CREATE_PATH = '/slices/create'
 SLICES_MODIFY_PATH = '/slices/modify/{slice_id}'
 SLICES_MODIFY_ACCEPT_PATH = '/slices/modify/{slice_id}/accept'
