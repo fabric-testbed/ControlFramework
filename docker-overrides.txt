@@ -1,4 +1,4 @@
 # Dependency overrides for the actor images and CI, applied with `uv pip install --override`.
-# None are needed at present: fabrictestbed 2.1.1 brings fabric-fim 2.1.0, and the authority image
+# None are needed at present: fabrictestbed 2.1.2 brings fabric-fim 2.1.0, and the authority image
 # installs fabric-am-handlers against this checkout of fabric-cf (Dockerfile-auth adds that
 # override). Add a pin here when a dependency's own pins have to be overridden.
