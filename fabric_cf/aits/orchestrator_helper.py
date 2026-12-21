@@ -51,11 +51,6 @@ class OrchestratorHelper:
             'accept': 'application/json',
             'Authorization': f"Bearer {self.token}"
         }
-        self.headers_with_content = {
-            'accept': 'application/json',
-            'Authorization': f"Bearer {self.token}",
-            'Content-Type': "text/plain"
-        }
         self.ssh_key = "empty ssh string"
 
     def resources(self, level: int = 1):
@@ -69,12 +64,12 @@ class OrchestratorHelper:
 
     def create(self, slice_graph: str, slice_name: str,
                lease_end_time: str = None) -> Tuple[Status, Union[list, requests.Response]]:
-        if lease_end_time is None:
-            url = f"{self.host}/slices/create?name={slice_name}&ssh_key={self.ssh_key}"
-        else:
-            url = f"{self.host}/slices/create?name={slice_name}&ssh_key={self.ssh_key}&lease_end_time={lease_end_time}"
-        response = requests.post(url, headers=self.headers_with_content, verify=False, data=slice_graph,
-                                 timeout=self.HTTP_TIMEOUT)
+        params = {'name': slice_name}
+        if lease_end_time is not None:
+            params['lease_end_time'] = lease_end_time
+        body = {'graph_model': slice_graph, 'ssh_keys': [self.ssh_key]}
+        response = requests.post(f"{self.host}/slices/creates", params=params, headers=self.headers, json=body,
+                                 verify=False, timeout=self.HTTP_TIMEOUT)
         if response.status_code == self.HTTP_OK:
             reservations = response.json()[self.PROP_DATA]
             return Status.OK, reservations
