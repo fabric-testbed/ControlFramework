@@ -279,6 +279,16 @@ class Constants:
     CLAIMS_SUB = "sub"
     CLAIMS_EMAIL = "email"
     CLAIMS_PROJECTS = "projects"
+    # Agent tokens minted by the Credential Manager (POST /tokens/create_agent)
+    CLAIMS_ACTOR = "actor"
+    CLAIMS_JTI = "jti"
+    CLAIMS_PARENT = "parent"
+    CLAIMS_AGENT_SCOPE = "agent_scope"
+    AGENT_SCOPE_SLICES = "slices"
+    AGENT_SCOPE_NEW = "new"
+    ACTOR_AGENT = "agent"
+    # Slice config property: jti of the agent token that created the slice. Set once, at creation
+    AGENT_JTI = "agent_jti"
     UUID = "uuid"
     TAGS = "tags"
     TOKEN = "token"
