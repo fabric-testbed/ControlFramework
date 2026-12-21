@@ -289,6 +289,10 @@ class Constants:
     ACTOR_AGENT = "agent"
     # Slice config property: jti of the agent token that created the slice. Set once, at creation
     AGENT_JTI = "agent_jti"
+    # How a slice was created, recorded on the slice for reports; declared by the client except for an agent token
+    SLICE_CLIENT = "client"
+    SLICE_CLIENT_VERSION = "client_version"
+    SLICE_ACTOR = "actor"
     UUID = "uuid"
     TAGS = "tags"
     TOKEN = "token"

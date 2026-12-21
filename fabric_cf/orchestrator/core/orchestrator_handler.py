@@ -57,6 +57,7 @@ from fabric_cf.actor.core.util.id import ID
 from fabric_cf.actor.security.fabric_token import FabricToken
 from fabric_cf.actor.security.pdp_auth import ActionId
 from fabric_cf.orchestrator.core.exceptions import OrchestratorException
+from fabric_cf.orchestrator.swagger_server.request_origin import RequestOrigin, actor_for_token
 from fabric_cf.orchestrator.core.orchestrator_slice_wrapper import OrchestratorSliceWrapper
 from fabric_cf.orchestrator.core.orchestrator_kernel import OrchestratorKernelSingleton
 from fabric_cf.orchestrator.core.response_builder import ResponseBuilder
@@ -484,7 +485,7 @@ class OrchestratorHandler:
 
     def create_slice(self, *, token: str, slice_name: str, slice_graph: str, ssh_key: str,
                      lease_start_time: datetime = None, lease_end_time: datetime = None,
-                     lifetime: int = 24) -> List[dict]:
+                     lifetime: int = 24, origin: RequestOrigin = None) -> List[dict]:
         """
         Create a slice
         :param token Fabric Identity Token
@@ -494,6 +495,7 @@ class OrchestratorHandler:
         :param lease_start_time: Lease Start Time (UTC)
         :param lease_end_time: Lease End Time (UTC)
         :param lifetime: Lifetime of the slice in hours
+        :param origin: client and actor the request came from, recorded on the slice
         :raises Raises an exception in case of failure
         :returns List of reservations created for the Slice on success
         """
@@ -566,6 +568,11 @@ class OrchestratorHandler:
             if fabric_token.is_agent:
                 # Lets this agent token reach the slice through "new" in its scope
                 config_props[Constants.AGENT_JTI] = fabric_token.jti
+            origin = origin or RequestOrigin()
+            config_props[Constants.SLICE_CLIENT] = origin.client
+            if origin.client_version:
+                config_props[Constants.SLICE_CLIENT_VERSION] = origin.client_version
+            config_props[Constants.SLICE_ACTOR] = actor_for_token(is_agent=fabric_token.is_agent, origin=origin)
             slice_obj.set_config_properties(value=config_props)
             slice_obj.set_lease_start(lease_start=start_time)
             slice_obj.set_lease_end(lease_end=end_time)
