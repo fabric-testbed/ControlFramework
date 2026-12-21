@@ -106,6 +106,7 @@ class TokenValidator:
             if token_hash in trl:
                 raise TokenException(f"Unauthorized: Token: {token_hash} is revoked!")
         else:
-            raise TokenException("JWT Token validator not initialized, skipping validation")
+            # A server configuration fault, not the caller's token: not a TokenException, so not a 401
+            raise Exception("JWT Token validator not initialized, skipping validation")
 
         return result
