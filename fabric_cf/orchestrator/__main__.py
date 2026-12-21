@@ -69,6 +69,9 @@ def main():
             app = connexion.App(__name__, specification_dir='swagger_server/swagger/')
             app.json = encoder.JSONEncoder
             app.add_api('swagger.yaml', arguments={'title': 'Fabric Orchestrator API'}, pythonic_params=True)
+            # One log line per request with the client's operation id, actor and client
+            from fabric_cf.orchestrator.swagger_server.request_origin import install_request_log
+            install_request_log(app.app, GlobalsSingleton.get().get_logger())
 
             # Start up the server to expose the metrics.
             waitress.serve(app, port=int(rest_port_str), threads=8)
