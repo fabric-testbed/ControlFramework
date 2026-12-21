@@ -28,7 +28,7 @@ import re
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
-from http.client import NOT_FOUND, BAD_REQUEST, UNAUTHORIZED
+from http.client import NOT_FOUND, BAD_REQUEST, UNAUTHORIZED, FORBIDDEN
 from typing import List, Union
 
 from fabric_mb.message_bus.messages.auth_avro import AuthAvro
@@ -124,12 +124,57 @@ class OrchestratorHandler:
             return fabric_token.uuid, project
         return None, project
 
+    @staticmethod
+    def __in_agent_scope(*, fabric_token: FabricToken, slice_obj) -> bool:
+        """
+        True if the token may act on the slice. A user's own token is not limited here. An agent token
+        reaches a slice named in its agent_scope.slices, or, with "new" in the scope, a slice it created.
+        An agent token with no usable scope reaches no slice.
+        """
+        if not fabric_token.is_agent:
+            return True
+        scope = fabric_token.agent_slices
+        if str(slice_obj.get_slice_id()).lower() in scope:
+            return True
+        if Constants.AGENT_SCOPE_NEW in scope and fabric_token.jti:
+            props = slice_obj.get_config_properties() or {}
+            return props.get(Constants.AGENT_JTI) == fabric_token.jti
+        return False
+
+    def __filter_agent_scope(self, *, fabric_token: FabricToken, slice_list):
+        """
+        Drop the slices an agent token may not act on; a user's own token keeps the list unchanged
+        """
+        if not fabric_token.is_agent or slice_list is None:
+            return slice_list
+        kept = [s for s in slice_list if self.__in_agent_scope(fabric_token=fabric_token, slice_obj=s)]
+        if len(kept) != len(slice_list):
+            self.logger.info(f"Agent token jti={fabric_token.jti}: {len(slice_list) - len(kept)} slice(s) "
+                             f"outside agent_scope left out")
+        return kept
+
+    def __slice_id_in_agent_scope(self, *, controller: ABCMgmtControllerMixin, fabric_token: FabricToken,
+                                  slice_id, cache: dict) -> bool:
+        """
+        As __in_agent_scope, for a record that names its slice only by id (a sliver, a POA)
+        """
+        if not fabric_token.is_agent:
+            return True
+        key = str(slice_id)
+        if key not in cache:
+            slices = controller.get_slices(slice_id=ID(uid=key)) if slice_id is not None else None
+            cache[key] = bool(slices) and self.__in_agent_scope(fabric_token=fabric_token,
+                                                                slice_obj=next(iter(slices)))
+        return cache[key]
+
     def __get_owned_slice(self, *, controller: ABCMgmtControllerMixin, slice_id, fabric_token: FabricToken):
         """
-        Look up a slice owned by the caller within the caller's project; raise NOT_FOUND otherwise
+        Look up a slice owned by the caller within the caller's project, and within an agent token's
+        agent_scope; raise NOT_FOUND otherwise
         """
         user_id, project = self.__get_query_scope(fabric_token=fabric_token, as_self=True)
         slice_list = controller.get_slices(slice_id=slice_id, user_id=user_id, project=project)
+        slice_list = self.__filter_agent_scope(fabric_token=fabric_token, slice_list=slice_list)
         if slice_list is None or len(slice_list) == 0:
             if controller.get_last_error() is not None:
                 self.logger.error(controller.get_last_error())
@@ -463,6 +508,10 @@ class OrchestratorHandler:
         try:
             from fabric_cf.actor.security.access_checker import AccessChecker
             fabric_token = AccessChecker.validate_and_decode_token(token=token)
+            if fabric_token.is_agent and Constants.AGENT_SCOPE_NEW not in fabric_token.agent_slices:
+                raise OrchestratorException(f"Agent token jti={fabric_token.jti} may not create slices: "
+                                            f"'{Constants.AGENT_SCOPE_NEW}' is not in its agent_scope",
+                                            http_error_code=FORBIDDEN)
             project, tags, project_name = fabric_token.first_project
             allow_long_lived = True if Constants.SLICE_NO_LIMIT_LIFETIME in tags else False
             start_time, end_time = self.__compute_lease_end_time(lease_end_time=lease_end_time, lifetime=lifetime,
@@ -509,11 +558,15 @@ class OrchestratorHandler:
             slice_obj.set_client_slice(True)
             slice_obj.set_description("Description")
             slice_obj.graph_id = asm_graph.get_graph_id()
-            slice_obj.set_config_properties(value={Constants.USER_SSH_KEY: ssh_key,
-                                                   Constants.PROJECT_ID: project,
-                                                   Constants.TAGS: tags,
-                                                   Constants.CLAIMS_EMAIL: fabric_token.email,
-                                                   Constants.TOKEN_HASH: fabric_token.token_hash})
+            config_props = {Constants.USER_SSH_KEY: ssh_key,
+                            Constants.PROJECT_ID: project,
+                            Constants.TAGS: tags,
+                            Constants.CLAIMS_EMAIL: fabric_token.email,
+                            Constants.TOKEN_HASH: fabric_token.token_hash}
+            if fabric_token.is_agent:
+                # Lets this agent token reach the slice through "new" in its scope
+                config_props[Constants.AGENT_JTI] = fabric_token.jti
+            slice_obj.set_config_properties(value=config_props)
             slice_obj.set_lease_start(lease_start=start_time)
             slice_obj.set_lease_end(lease_end=end_time)
             auth = AuthAvro()
@@ -638,6 +691,14 @@ class OrchestratorHandler:
                 if len(reservations) == 0:
                     raise OrchestratorException(f"Slice# {slice_id} has no reservations",
                                                 http_error_code=NOT_FOUND)
+            if reservations is not None and fabric_token.is_agent:
+                in_scope = {}
+                reservations = [r for r in reservations
+                                if self.__slice_id_in_agent_scope(controller=controller, fabric_token=fabric_token,
+                                                                  slice_id=r.get_slice_id(), cache=in_scope)]
+                if len(reservations) == 0:
+                    raise OrchestratorException(f"Slice# {slice_id} has no reservations",
+                                                http_error_code=NOT_FOUND)
             if reservations is None:
                 if controller.get_last_error() is not None:
                     self.logger.error(controller.get_last_error())
@@ -691,8 +752,17 @@ class OrchestratorHandler:
             user_id = fabric_token.uuid
             if not as_self:
                 user_id = None
-            slice_list = controller.get_slices(states=slice_states, user_id=user_id, project=project,
-                                               slice_name=name, limit=limit, offset=offset)
+            if fabric_token.is_agent:
+                # Page after leaving out the slices outside the agent's scope: paging first would return
+                # short pages and push slices in scope onto pages the agent never asks for
+                slice_list = controller.get_slices(states=slice_states, user_id=user_id, project=project,
+                                                   slice_name=name)
+                slice_list = self.__filter_agent_scope(fabric_token=fabric_token, slice_list=slice_list)
+                if slice_list is not None and offset is not None and limit is not None:
+                    slice_list = slice_list[offset:offset + limit]
+            else:
+                slice_list = controller.get_slices(states=slice_states, user_id=user_id, project=project,
+                                                   slice_name=name, limit=limit, offset=offset)
             return ResponseBuilder.get_slice_summary(slice_list=slice_list)
         except Exception as e:
             self.logger.error(traceback.format_exc())
@@ -866,6 +936,7 @@ class OrchestratorHandler:
                           SliceState.AllocatedOK.value]
             slice_list = controller.get_slices(slice_id=slice_guid, user_id=fabric_token.uuid,
                                                project=project, states=states)
+            slice_list = self.__filter_agent_scope(fabric_token=fabric_token, slice_list=slice_list)
 
             if slice_list is None or len(slice_list) == 0:
                 if slice_id is not None:
@@ -963,6 +1034,7 @@ class OrchestratorHandler:
             user_id, project = self.__get_query_scope(fabric_token=fabric_token, as_self=as_self)
 
             slice_list = controller.get_slices(slice_id=slice_guid, user_id=user_id, project=project)
+            slice_list = self.__filter_agent_scope(fabric_token=fabric_token, slice_list=slice_list)
             if slice_list is None or len(slice_list) == 0:
                 if controller.get_last_error() is not None:
                     self.logger.error(controller.get_last_error())
@@ -1256,6 +1328,10 @@ class OrchestratorHandler:
                 raise OrchestratorException(f"Reservation# {rid} not found",
                                             http_error_code=NOT_FOUND)
 
+            if not self.__slice_id_in_agent_scope(controller=controller, fabric_token=fabric_token,
+                                                  slice_id=reservations[0].get_slice_id(), cache={}):
+                raise OrchestratorException(f"Reservation# {rid} not found", http_error_code=NOT_FOUND)
+
             res_state = ReservationStates(reservations[0].get_state())
 
             if res_state != ReservationStates.Active:
@@ -1301,6 +1377,11 @@ class OrchestratorHandler:
                                                     http_error_code=NOT_FOUND)
 
                 raise OrchestratorException(f"{controller.get_last_error()}")
+            if fabric_token.is_agent:
+                in_scope = {}
+                poa_list = [p for p in poa_list
+                            if self.__slice_id_in_agent_scope(controller=controller, fabric_token=fabric_token,
+                                                              slice_id=p.get_slice_id(), cache=in_scope)]
             return ResponseBuilder.get_poa_summary(poa_list=poa_list)
         except Exception as e:
             self.logger.error(traceback.format_exc())
