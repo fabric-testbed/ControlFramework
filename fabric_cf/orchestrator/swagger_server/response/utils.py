@@ -30,6 +30,7 @@ from typing import Union
 
 import connexion
 
+from fabric_cf.actor.security.fabric_token import TokenException
 from fabric_cf.orchestrator.core.exceptions import OrchestratorException
 from fabric_cf.orchestrator.swagger_server.response.cors_response import cors_400, cors_401, cors_403, cors_404, \
     cors_response, cors_500, cors_200
@@ -66,6 +67,10 @@ def cors_error_response(error: Union[OrchestratorException, Exception]) -> cors_
     exception is unexpected; its text may name hosts, graph ids or code and stays in the log. The
     client gets a reference which identifies the log entry.
     """
+    if isinstance(error, TokenException):
+        # The caller's token is invalid, expired or revoked
+        return cors_401(details=str(error))
+
     if isinstance(error, OrchestratorException):
         if error.get_http_error_code() == BAD_REQUEST:
             return cors_400(details=str(error))

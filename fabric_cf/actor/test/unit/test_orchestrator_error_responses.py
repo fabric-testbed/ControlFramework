@@ -15,6 +15,7 @@ from flask import Flask
 
 from fim.user.model_element import TopologyException
 
+from fabric_cf.actor.security.fabric_token import TokenException
 from fabric_cf.orchestrator.core.exceptions import OrchestratorException
 from fabric_cf.orchestrator.core.orchestrator_handler import OrchestratorHandler
 from fabric_cf.orchestrator.swagger_server.response import utils
@@ -67,6 +68,13 @@ class ErrorResponseTest(unittest.TestCase):
                 error=OrchestratorException(message="Slice s1 already exists", http_error_code=code))
             self.assertEqual(code, response.status_code)
             self.assertEqual("Slice s1 already exists", self.details(response))
+
+    def test_rejected_token_is_unauthorized(self):
+        for message in ("Unauthorized: Token: 5d31 is revoked!",
+                        "Unable to validate provided token: ValidateCode.INVALID/Signature has expired"):
+            response = utils.cors_error_response(error=TokenException(message))
+            self.assertEqual(UNAUTHORIZED, response.status_code)
+            self.assertEqual(message, self.details(response))
 
     def test_error_text_is_not_sent_in_a_header(self):
         responses = [utils.cors_error_response(error=OrchestratorException(message="not found",
