@@ -37,6 +37,7 @@ from fabric_cf.actor.core.apis.abc_actor_mixin import ActorType
 from fim.slivers.network_node import NodeSliver
 from fim.slivers.network_service import NetworkServiceSliver
 
+from fabric_cf.actor.core.common.constants import Constants
 from fabric_cf.actor.core.kernel.slice import SliceTypes
 from fabric_cf.actor.core.plugins.db.actor_database import ActorDatabase
 from fabric_cf.actor.core.container.globals import Globals, GlobalsSingleton
@@ -79,6 +80,20 @@ class ExportScript:
         self.actor_config = self.config.get_actor_config()
         self.batch_size = batch_size
         self.last_export_time = self.get_last_export_time()
+
+    @staticmethod
+    def slice_origin(slice_object) -> dict:
+        """
+        How the slice was created, as the Orchestrator recorded it: client, client_version and actor.
+        Only the fields that are set; slices created before they were recorded have none.
+        """
+        props = slice_object.get_config_properties() or {}
+        result = {}
+        for field in (Constants.SLICE_CLIENT, Constants.SLICE_CLIENT_VERSION, Constants.SLICE_ACTOR):
+            value = props.get(field)
+            if value:
+                result[field] = str(value)
+        return result
 
     def _create_temp_token_file(self, token: str) -> str:
         fd, path = tempfile.mkstemp(prefix="token_", suffix=".json")
@@ -362,19 +377,19 @@ class ExportScript:
                 for slice_object in slices:
                     try:
                         slice_guid = str(slice_object.get_slice_id())
-                        self.reports_api.post_slice(slice_id=slice_guid,
-                                                    slice_payload={
-                                                        "project_id": slice_object.get_project_id(),
-                                                        "project_name": slice_object.get_project_name(),
-                                                        "user_id": slice_object.get_owner().get_oidc_sub_claim(),
-                                                        "user_email": slice_object.get_owner().get_email(),
-                                                        "slice_id": slice_guid,
-                                                        "slice_name": slice_object.get_name(),
-                                                        "state": slice_object.get_state().name,
-                                                        "lease_start": slice_object.get_lease_start().isoformat(),
-                                                        "lease_end": slice_object.get_lease_end().isoformat()
-
-                                                    })
+                        slice_payload = {
+                            "project_id": slice_object.get_project_id(),
+                            "project_name": slice_object.get_project_name(),
+                            "user_id": slice_object.get_owner().get_oidc_sub_claim(),
+                            "user_email": slice_object.get_owner().get_email(),
+                            "slice_id": slice_guid,
+                            "slice_name": slice_object.get_name(),
+                            "state": slice_object.get_state().name,
+                            "lease_start": slice_object.get_lease_start().isoformat(),
+                            "lease_end": slice_object.get_lease_end().isoformat()
+                        }
+                        slice_payload.update(self.slice_origin(slice_object))
+                        self.reports_api.post_slice(slice_id=slice_guid, slice_payload=slice_payload)
 
                         for reservation in self.src_db.get_reservations(slice_id=slice_object.get_slice_id()):
                             error_message = reservation.get_error_message()
