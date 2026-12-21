@@ -24,6 +24,8 @@
 #
 # Author: Komal Thareja (kthare10@renci.org)
 import enum
+import json
+import os
 from typing import Tuple, Union, List
 
 import requests
@@ -46,12 +48,30 @@ class OrchestratorHelper:
 
     def __init__(self):
         self.host = "http://localhost:8700"
-        self.token = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiIsImtpZCI6ImI0MTUxNjcyMTExOTFlMmUwNWIyMmI1NGIxZDNiNzY2N2U3NjRhNzQ3NzIyMTg1ZTcyMmU1MmUxNDZmZTQzYWEifQ.eyJlbWFpbCI6Imt0aGFyZTEwQGVtYWlsLnVuYy5lZHUiLCJnaXZlbl9uYW1lIjoiS29tYWwiLCJmYW1pbHlfbmFtZSI6IlRoYXJlamEiLCJuYW1lIjoiS29tYWwgVGhhcmVqYSIsImlzcyI6Imh0dHBzOi8vY2lsb2dvbi5vcmciLCJzdWIiOiJodHRwOi8vY2lsb2dvbi5vcmcvc2VydmVyQS91c2Vycy8xMTkwNDEwMSIsImF1ZCI6ImNpbG9nb246L2NsaWVudF9pZC82MTdjZWNkZDc0ZTMyYmU0ZDgxOGNhMTE1MTUzMWRmZiIsImp0aSI6Imh0dHBzOi8vY2lsb2dvbi5vcmcvb2F1dGgyL2lkVG9rZW4vMTQ4NDVkZDI4MTU4YjJlOWQxMjk3YzhmMWRmMzk2ZTcvMTY3MTMwNTA2Nzg5MyIsImF1dGhfdGltZSI6MTY3MTMwNTA2NywiZXhwIjoxNjcxMzA4NzI0LCJpYXQiOjE2NzEzMDUxMjQsInByb2plY3RzIjpbeyJuYW1lIjoiQ0YgVGVzdCIsInV1aWQiOiIxMGMwMDk0YS1hYmFmLTRlZjktYTUzMi0yYmU1M2UyYTg5NmIiLCJ0YWdzIjpbIkNvbXBvbmVudC5HUFUiLCJDb21wb25lbnQuU3RvcmFnZSJdLCJtZW1iZXJzaGlwcyI6eyJpc19jcmVhdG9yIjp0cnVlLCJpc19tZW1iZXIiOnRydWUsImlzX293bmVyIjp0cnVlfX1dLCJyb2xlcyI6W3siZGVzY3JpcHRpb24iOiJUZXN0MiIsIm5hbWUiOiIwZmM3ZGNiOS03MjBiLTRhMDMtYjdlNC01NjFiMDZjNjBkOTgtcGMifSx7ImRlc2NyaXB0aW9uIjoiVGVzdDIiLCJuYW1lIjoiMGZjN2RjYjktNzIwYi00YTAzLWI3ZTQtNTYxYjA2YzYwZDk4LXBvIn0seyJkZXNjcmlwdGlvbiI6IkNGIFRlc3QgYW5kIHRlc3QgYW5kIHRlc3QiLCJuYW1lIjoiMTBjMDA5NGEtYWJhZi00ZWY5LWE1MzItMmJlNTNlMmE4OTZiLXBjIn0seyJkZXNjcmlwdGlvbiI6IkNGIFRlc3QgYW5kIHRlc3QgYW5kIHRlc3QiLCJuYW1lIjoiMTBjMDA5NGEtYWJhZi00ZWY5LWE1MzItMmJlNTNlMmE4OTZiLXBtIn0seyJkZXNjcmlwdGlvbiI6IkNGIFRlc3QgYW5kIHRlc3QgYW5kIHRlc3QiLCJuYW1lIjoiMTBjMDA5NGEtYWJhZi00ZWY5LWE1MzItMmJlNTNlMmE4OTZiLXBvIn0seyJkZXNjcmlwdGlvbiI6IlByb2plY3QtVGFncyIsIm5hbWUiOiJiOGQ2NmZiMy1lN2FkLTRkZjktYTY1Mi0yZDhlMzIzMjM2ZTUtcGMifSx7ImRlc2NyaXB0aW9uIjoiUHJvamVjdC1UYWdzIiwibmFtZSI6ImI4ZDY2ZmIzLWU3YWQtNGRmOS1hNjUyLTJkOGUzMjMyMzZlNS1wbyJ9LHsiZGVzY3JpcHRpb24iOiJBY3RpdmUgVXNlcnMgb2YgRkFCUklDIC0gaW5pdGlhbGx5IHNldCBieSBlbnJvbGxtZW50IHdvcmtmbG93IiwibmFtZSI6ImZhYnJpYy1hY3RpdmUtdXNlcnMifSx7ImRlc2NyaXB0aW9uIjoiRmFjaWxpdHkgT3BlcmF0b3JzIGZvciBGQUJSSUMiLCJuYW1lIjoiZmFjaWxpdHktb3BlcmF0b3JzIn0seyJkZXNjcmlwdGlvbiI6IiBKdXB5dGVyaHViIGFjY2VzcyAtIGJhc2VkIG9uIHByb2plY3QgcGFydGljaXBhdGlvbiIsIm5hbWUiOiJKdXB5dGVyaHViIn0seyJkZXNjcmlwdGlvbiI6IlByb2plY3QgTGVhZHMgZm9yIEZBQlJJQyIsIm5hbWUiOiJwcm9qZWN0LWxlYWRzIn1dLCJzY29wZSI6ImFsbCIsInV1aWQiOiIyMjY1YTRkYS1lMWZjLTRmZmMtYmJiNy1kODZkNTY1NzViZmYifQ.bjSrZgGQDXM4g50wcw-sWEJVMR5g614Od6Sav0Im9fg8MsU68Jpi3uJ8wEkGR8cVO6_FsaYsAhJPDSSuElaeN8bUrkRuCUpx6BoaQ-G7J_JmlAQvH-GIgmYhu9T9epBQLUf_wKFVrbsemEPPzAKofJ58hTchtHTlRWt0hJ7m7eEeBirXJDQeKOSyRFKJ5R61to69tqlf5G_QxuqsaWRcIHdgGxkPlNKNW2aV2aKVvwyde2rbr647NFyXzACpj4ir1aS8WBoTBEhVAa6NV8V9r3QQq6OqKLktj65rRKX4q6DyhEl01QiFBg--JLAAZ2NaOntY4DC8yP_6VnfbvM_8zsYBKdZMgii6Wf0-UNXNEyK47ZfXTCa5v7Tp0ozTNc0_Hd3TFRdNqQ3kCicVZFa671mapBC43lD-pYRloTASUADa89L2VAxxRCl89-i5Gc01le-6ZiUy0moLT_COD8qEQvixnOD4vnb_7VMSiCVSNLzkGM-qCtdMGeYC9PF3y35np1aEkttVGg_mKljsvDp7NMMBcGFP9YJCWVNEQZTvGqvm-HX5iQvXzTXr7jdcxljko1jZH2lHlD9hlNeLazhm6caAiGsSITMXjpzM7rbXfPVf1mEIqIha3NxrQnKDK3vAsWVnFNrOg74LWCwVXZGQggR9yg2XHpV9dBpOscECHHQ"
+        self.token = self.load_token()
         self.headers = {
             'accept': 'application/json',
             'Authorization': f"Bearer {self.token}"
         }
         self.ssh_key = "empty ssh string"
+
+    @staticmethod
+    def load_token() -> str:
+        """
+        Identity token for the integration tests, from FABRIC_ID_TOKEN or, as FABlib does, from the
+        id_token in the JSON file named by FABRIC_TOKEN_LOCATION. Never commit a token to this file.
+        """
+        token = os.environ.get("FABRIC_ID_TOKEN")
+        if token:
+            return token.strip()
+        location = os.environ.get("FABRIC_TOKEN_LOCATION")
+        if location:
+            with open(os.path.expanduser(location)) as f:
+                token = json.load(f).get("id_token")
+            if token:
+                return token
+            raise ValueError(f"No id_token in {location}")
+        raise ValueError("Set FABRIC_ID_TOKEN or FABRIC_TOKEN_LOCATION to run the integration tests")
 
     def resources(self, level: int = 1):
         url = f"{self.host}/resources?level={level}&force_refresh=true"
